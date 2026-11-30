@@ -9,7 +9,9 @@ param(
     [int]$CaptureTuto = -1,
     [string]$CaptureFichier,
     [switch]$CaptureProgression,
-    [switch]$CaptureAlerte
+    [switch]$CaptureAlerte,
+    [string]$CaptureTaille,
+    [string]$CaptureEcran
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1326,9 +1328,9 @@ if ($ChargerSeulement) { return }
 $Script:Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="__TITRE__" Width="1020" Height="700"
+        Title="__TITRE__" Width="1636" Height="996"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        ResizeMode="CanMinimize" WindowStartupLocation="Manual"
         FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal">
   <Window.Resources>
@@ -1502,12 +1504,16 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="b" CornerRadius="8" Padding="10,5" Margin="0,1" Background="Transparent">
+            <Border x:Name="b" CornerRadius="10" Padding="10,6" Margin="0,1" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
               <ContentPresenter/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#262628"/></Trigger>
-              <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#12FFFFFF"/></Trigger>
+              <!-- Sélection en verre dépoli, plus douce qu'un aplat de couleur -->
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="b" Property="Background" Value="#24FFFFFF"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="#14FFFFFF"/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -1601,25 +1607,33 @@ $Script:Xaml = @'
     </Style>
 
     <Style x:Key="TitrePage" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="28"/>
+      <Setter Property="FontSize" Value="34"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="{StaticResource Texte}"/>
     </Style>
     <Style x:Key="SousTitrePage" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontSize" Value="14"/>
       <Setter Property="Foreground" Value="{StaticResource Texte2}"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
-      <Setter Property="Margin" Value="0,3,0,0"/>
+      <Setter Property="Margin" Value="0,4,0,0"/>
     </Style>
+    <!-- Titres de section : grands et en minuscules, comme dans les apps Apple -->
     <Style x:Key="Rubrique" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="{StaticResource Texte2}"/>
-      <Setter Property="Margin" Value="6,24,0,7"/>
+      <Setter Property="FontSize" Value="20"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="{StaticResource Texte}"/>
+      <Setter Property="Margin" Value="2,34,0,12"/>
+    </Style>
+    <!-- Petite étiquette colorée (ex. BUG QuantV) tirée des crochets du nom du pack -->
+    <Style x:Key="Etiquette" TargetType="Border">
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Padding" Value="6,1,6,2"/>
+      <Setter Property="Background" Value="#33FF9F0A"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
   </Window.Resources>
 
-  <Border Margin="18" CornerRadius="14" Background="{StaticResource Fond}" BorderBrush="#3A3A3C" BorderThickness="1">
+  <Border x:Name="Cadre" Margin="18" CornerRadius="14" Background="{StaticResource Fond}" BorderBrush="#3A3A3C" BorderThickness="1">
     <Border.Effect>
       <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55" Color="Black"/>
     </Border.Effect>
@@ -1630,13 +1644,20 @@ $Script:Xaml = @'
       </Grid.ColumnDefinitions>
 
       <!-- Barre latérale -->
-      <Border x:Name="Cote" Grid.Column="0" CornerRadius="13,0,0,13" Background="#161618" BorderBrush="#2A2A2C" BorderThickness="0,0,1,0">
+      <Border x:Name="Cote" Grid.Column="0" CornerRadius="13,0,0,13" BorderBrush="#26FFFFFF" BorderThickness="0,0,1,0">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#1B1B1E" Offset="0"/>
+            <GradientStop Color="#131315" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
         <DockPanel Margin="16,14,12,16">
           <Grid DockPanel.Dock="Top">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Button x:Name="BtnFermer"  Style="{StaticResource Feu}" Background="#FF5F57" Content="×" ToolTip="Fermer"/>
               <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Content="–" ToolTip="Réduire" Margin="8,0,0,0"/>
-              <Button Style="{StaticResource Feu}" Background="#28C840" Content="+" Margin="8,0,0,0"/>
+              <!-- Taille fixe, calée sur l'écran : bouton vert inactif (gris), comme une fenêtre macOS non redimensionnable -->
+              <Button x:Name="BtnAgrandir" Style="{StaticResource Feu}" Background="#48484A" Content="" IsHitTestVisible="False" Margin="8,0,0,0"/>
             </StackPanel>
             <Button x:Name="BtnAide" Style="{StaticResource Lien}" HorizontalAlignment="Right" ToolTip="Revoir le tutoriel" Margin="0,-4,0,-4">
               <Border Width="22" Height="22" CornerRadius="11" Background="#2C2C2E">
@@ -1681,8 +1702,8 @@ $Script:Xaml = @'
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="24" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="15" Foreground="{StaticResource Accent}" Width="26" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
                     <Border CornerRadius="8" Background="White" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="{Binding Badge}">
                       <TextBlock Text="Nouveau" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
                     </Border>
@@ -1696,8 +1717,8 @@ $Script:Xaml = @'
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="24" VerticalAlignment="Center"/>
-                  <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="15" Foreground="{StaticResource Accent}" Width="26" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -1709,10 +1730,24 @@ $Script:Xaml = @'
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel>
-                  <TextBlock Text="{Binding Nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
-                  <TextBlock Text="{Binding Sous}" FontSize="11" Foreground="White" Opacity="0.55" Margin="0,1,0,0"/>
-                </StackPanel>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="38" Height="38" CornerRadius="9" Background="{Binding Vignette}" VerticalAlignment="Center">
+                    <Border CornerRadius="9" BorderBrush="#1FFFFFFF" BorderThickness="1"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
+                    <DockPanel>
+                      <Border DockPanel.Dock="Right" Style="{StaticResource Etiquette}" Margin="6,0,0,0" Visibility="{Binding EtiquetteVisible}">
+                        <TextBlock Text="{Binding Etiquette}" FontSize="9.5" FontWeight="Bold" Foreground="#FFB340"/>
+                      </Border>
+                      <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <TextBlock Text="{Binding Sous}" FontSize="11" Foreground="White" Opacity="0.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </Grid>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
@@ -1732,7 +1767,7 @@ $Script:Xaml = @'
 
           <!-- Page : à la une -->
           <ScrollViewer x:Name="PageAccueil" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <TextBlock Text="À LA UNE" FontSize="12" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
               <TextBlock x:Name="TxtAccueilTitre" Style="{StaticResource TitrePage}" Margin="0,2,0,0"/>
 
@@ -1818,44 +1853,62 @@ $Script:Xaml = @'
 
           <!-- Page : pack -->
           <ScrollViewer x:Name="PagePack" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="30,0,30,26">
-              <!-- Bannière : visuel entier au centre, sur un fond flou du même visuel -->
-              <Border Height="260" CornerRadius="16" Background="#2C2C2E">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
+              <!-- En-tête façon Apple Music : pochette, titre, infos et bouton sur un fond flou du visuel -->
+              <Border CornerRadius="22" Background="#2C2C2E" Margin="0,4,0,0">
                 <Border.Effect>
-                  <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.4" Color="Black"/>
+                  <DropShadowEffect BlurRadius="40" ShadowDepth="12" Direction="270" Opacity="0.5" Color="Black"/>
                 </Border.Effect>
-                <Grid x:Name="HeroGrille">
-                  <Border x:Name="HeroFond" Margin="-80">
+                <Grid x:Name="HeroGrille" MinHeight="300">
+                  <Border x:Name="HeroFond" Margin="-90">
                     <Border.Effect>
-                      <BlurEffect Radius="60" KernelType="Gaussian" RenderingBias="Performance"/>
+                      <BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/>
                     </Border.Effect>
                   </Border>
-                  <Rectangle Fill="#40000000"/>
-                  <Border x:Name="HeroCouverture" Height="220" Width="220" CornerRadius="12"
-                          HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Border.Effect>
-                      <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55" Color="Black"/>
-                    </Border.Effect>
-                  </Border>
+                  <!-- Voile : sombre à gauche pour la lisibilité, plus léger à droite pour laisser vivre les couleurs -->
+                  <Rectangle>
+                    <Rectangle.Fill>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.4">
+                        <GradientStop Color="#C8101012" Offset="0"/>
+                        <GradientStop Color="#7A101012" Offset="0.55"/>
+                        <GradientStop Color="#30101012" Offset="1"/>
+                      </LinearGradientBrush>
+                    </Rectangle.Fill>
+                  </Rectangle>
+                  <!-- Reflet fin en haut, comme une plaque de verre -->
+                  <Rectangle Height="1" VerticalAlignment="Top" Fill="#26FFFFFF"/>
+                  <Grid Margin="30">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="HeroCouverture" Height="230" Width="230" CornerRadius="14" VerticalAlignment="Center">
+                      <Border.Effect>
+                        <DropShadowEffect BlurRadius="34" ShadowDepth="12" Direction="270" Opacity="0.6" Color="Black"/>
+                      </Border.Effect>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="32,0,0,0" VerticalAlignment="Center">
+                      <TextBlock Text="PACK GRAPHIQUE FIVEM" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <WrapPanel Margin="0,4,0,0">
+                        <TextBlock x:Name="TxtNomPack" FontSize="42" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                        <Border x:Name="BadgeEtiquette" Style="{StaticResource Etiquette}" Padding="9,3" CornerRadius="8" Margin="0,8,0,0" Visibility="Collapsed">
+                          <TextBlock x:Name="TxtEtiquette" FontSize="12" FontWeight="Bold" Foreground="#FFB340"/>
+                        </Border>
+                      </WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <Border x:Name="BadgePerf" CornerRadius="7" Padding="8,2" Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed">
+                          <TextBlock x:Name="TxtPerf" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                        </Border>
+                        <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="#C8FFFFFF" VerticalAlignment="Center"/>
+                      </StackPanel>
+                      <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="#B8FFFFFF" TextWrapping="Wrap" Margin="0,14,0,0" LineHeight="21" MaxWidth="620" HorizontalAlignment="Left"/>
+                      <StackPanel Orientation="Horizontal" Margin="0,22,0,0">
+                        <Button x:Name="BtnInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="150" FontSize="15" Padding="28,11"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Grid>
                 </Grid>
               </Border>
-              <Grid Margin="0,22,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel VerticalAlignment="Center">
-                  <TextBlock x:Name="TxtNomPack" Style="{StaticResource TitrePage}" TextTrimming="CharacterEllipsis"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                    <Border x:Name="BadgePerf" CornerRadius="7" Padding="8,2" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed">
-                      <TextBlock x:Name="TxtPerf" FontSize="11" FontWeight="Bold" Foreground="White"/>
-                    </Border>
-                    <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="{StaticResource Texte2}" VerticalAlignment="Center"/>
-                  </StackPanel>
-                </StackPanel>
-                <Button x:Name="BtnInstaller" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" VerticalAlignment="Center"/>
-              </Grid>
-              <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="21"/>
               <Border x:Name="AvertPerf" CornerRadius="10" Background="#26FF9F0A" Padding="14,9" Margin="0,12,0,0" Visibility="Collapsed">
                 <StackPanel Orientation="Horizontal">
                   <TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#FF9F0A" VerticalAlignment="Center"/>
@@ -1865,8 +1918,8 @@ $Script:Xaml = @'
 
               <!-- Galerie de captures en jeu -->
               <StackPanel x:Name="ZoneGalerie" Visibility="Collapsed">
-                <TextBlock Text="GALERIE" Style="{StaticResource Rubrique}"/>
-                <Grid Height="320">
+                <TextBlock Text="Galerie" Style="{StaticResource Rubrique}"/>
+                <Grid x:Name="CadreGalerie" Height="320">
                   <Border x:Name="GalImage" CornerRadius="14" Background="#2C2C2E"/>
                   <Button x:Name="GalPrec" Style="{StaticResource Rond}" Content="&#xE76B;" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0"/>
                   <Button x:Name="GalSuiv" Style="{StaticResource Rond}" Content="&#xE76C;" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"/>
@@ -1879,7 +1932,7 @@ $Script:Xaml = @'
 
               <!-- Comparateur avant / après : glisser pour comparer -->
               <StackPanel x:Name="ZoneComparateur" Visibility="Collapsed">
-                <TextBlock Text="AVANT / APRÈS" Style="{StaticResource Rubrique}"/>
+                <TextBlock Text="Avant / après" Style="{StaticResource Rubrique}"/>
                 <!-- Une pastille par scène quand le pack a plusieurs comparaisons -->
                 <Border x:Name="CompPiste" CornerRadius="8" Background="#2C2C2E" Padding="2" HorizontalAlignment="Left" Margin="0,0,0,10" Visibility="Collapsed">
                   <StackPanel x:Name="CompOnglets" Orientation="Horizontal"/>
@@ -1953,7 +2006,7 @@ $Script:Xaml = @'
 
           <!-- Page : QuantV update -->
           <ScrollViewer x:Name="PageImport" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <TextBlock Text="QuantV update" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Installez une mise à jour QuantV en suivant la procédure officielle, ou tout autre pack fourni en .zip." Style="{StaticResource SousTitrePage}"/>
               <Grid x:Name="ZoneDepot" Height="250" Margin="0,22,0,0" AllowDrop="True" Background="Transparent">
@@ -1966,7 +2019,7 @@ $Script:Xaml = @'
                 </StackPanel>
               </Grid>
               <StackPanel x:Name="ZoneQuantV" Visibility="Collapsed">
-                <TextBlock Text="OPTIONS QUANTV" Style="{StaticResource Rubrique}"/>
+                <TextBlock Text="Options QuantV" Style="{StaticResource Rubrique}"/>
                 <Border CornerRadius="12" Background="{StaticResource Carte}">
                   <StackPanel x:Name="ListeOptionsQuantV"/>
                 </Border>
@@ -1985,7 +2038,7 @@ $Script:Xaml = @'
 
           <!-- Page : paramètres graphiques -->
           <ScrollViewer x:Name="PageReglages" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -1997,11 +2050,11 @@ $Script:Xaml = @'
                 </StackPanel>
                 <Button x:Name="BtnAppliquer" Grid.Column="1" Style="{StaticResource Pilule}" Content="Appliquer" MinWidth="120" VerticalAlignment="Center"/>
               </Grid>
-              <TextBlock Text="PRÉRÉGLAGE" Style="{StaticResource Rubrique}"/>
+              <TextBlock Text="Préréglage" Style="{StaticResource Rubrique}"/>
               <Border Background="{StaticResource Carte}" CornerRadius="10" Padding="3">
                 <UniformGrid x:Name="Presets" Rows="1"/>
               </Border>
-              <TextBlock Text="DÉTAIL" Style="{StaticResource Rubrique}"/>
+              <TextBlock Text="Réglages détaillés" Style="{StaticResource Rubrique}"/>
               <Border CornerRadius="12" Background="{StaticResource Carte}">
                 <StackPanel x:Name="ListeReglages"/>
               </Border>
@@ -2014,7 +2067,7 @@ $Script:Xaml = @'
 
           <!-- Page : cache -->
           <ScrollViewer x:Name="PageCache" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2037,10 +2090,10 @@ $Script:Xaml = @'
 
           <!-- Page : sauvegardes -->
           <ScrollViewer x:Name="PageSauvegardes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <TextBlock Text="Sauvegardes" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Revenez en arrière si un pack ou une mise à jour fait bugger le jeu." Style="{StaticResource SousTitrePage}"/>
-              <TextBlock Text="INSTALLATIONS" Style="{StaticResource Rubrique}"/>
+              <TextBlock Text="Installations" Style="{StaticResource Rubrique}"/>
               <Border CornerRadius="12" Background="{StaticResource Carte}">
                 <StackPanel x:Name="ListeCouches"/>
               </Border>
@@ -2048,7 +2101,7 @@ $Script:Xaml = @'
                 <Button x:Name="BtnAnnulerDerniere" Style="{StaticResource Lien}" Content="Annuler la dernière installation" HorizontalAlignment="Left"/>
                 <Button x:Name="BtnToutRestaurer" Style="{StaticResource Lien}" Foreground="#FF453A" Content="Tout restaurer (graphismes d'origine)" HorizontalAlignment="Right"/>
               </Grid>
-              <TextBlock Text="PARAMÈTRES GRAPHIQUES" Style="{StaticResource Rubrique}"/>
+              <TextBlock Text="Paramètres graphiques" Style="{StaticResource Rubrique}"/>
               <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12,12,12">
                 <Grid>
                   <Grid.ColumnDefinitions>
@@ -2067,7 +2120,7 @@ $Script:Xaml = @'
 
           <!-- Page : communauté (actus, sondage, Discord) -->
           <ScrollViewer x:Name="PageCommu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26">
+            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2082,7 +2135,7 @@ $Script:Xaml = @'
               </Grid>
 
               <StackPanel x:Name="ZoneSondage" Visibility="Collapsed">
-                <TextBlock Text="SONDAGE" Style="{StaticResource Rubrique}"/>
+                <TextBlock Text="Sondage" Style="{StaticResource Rubrique}"/>
                 <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,18,20,16">
                   <StackPanel>
                     <TextBlock x:Name="TxtSondageQuestion" FontSize="19" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap"/>
@@ -2096,7 +2149,7 @@ $Script:Xaml = @'
                 </Border>
               </StackPanel>
 
-              <TextBlock Text="ACTUALITÉS" Style="{StaticResource Rubrique}"/>
+              <TextBlock Text="Actualités" Style="{StaticResource Rubrique}"/>
               <StackPanel x:Name="ListeActus"/>
               <TextBlock x:Name="TxtAucuneActu" Text="Aucune actualité pour le moment." FontSize="13" Foreground="{StaticResource Texte2}" Margin="6,0,0,0"/>
             </StackPanel>
@@ -2117,25 +2170,39 @@ $Script:Xaml = @'
 
       <!-- Tutoriel (premier lancement) : voile avec un trou autour de l'élément expliqué -->
       <Grid x:Name="Tuto" Grid.ColumnSpan="2" Visibility="Collapsed">
-        <Path x:Name="TutoMasque" Fill="#B8000000"/>
-        <Border x:Name="TutoHalo" BorderBrush="{StaticResource Accent}" BorderThickness="2" CornerRadius="10"
-                HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"/>
-        <Border x:Name="TutoCarte" Width="350" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1"
-                Padding="22,20,20,18" HorizontalAlignment="Left" VerticalAlignment="Top">
+        <Path x:Name="TutoMasque" Fill="#A8000000"/>
+        <Border x:Name="TutoHalo" BorderBrush="{StaticResource Accent}" BorderThickness="2" CornerRadius="12"
+                HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed">
           <Border.Effect>
-            <DropShadowEffect BlurRadius="40" ShadowDepth="10" Direction="270" Opacity="0.6" Color="Black"/>
+            <DropShadowEffect BlurRadius="22" ShadowDepth="0" Opacity="0.35" Color="White"/>
+          </Border.Effect>
+        </Border>
+        <Border x:Name="TutoCarte" Width="372" CornerRadius="20" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                Padding="24,22,22,20" HorizontalAlignment="Left" VerticalAlignment="Top">
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+              <GradientStop Color="#F2303033" Offset="0"/>
+              <GradientStop Color="#F2242426" Offset="1"/>
+            </LinearGradientBrush>
+          </Border.Background>
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="50" ShadowDepth="14" Direction="270" Opacity="0.65" Color="Black"/>
           </Border.Effect>
           <StackPanel>
-            <Border x:Name="TutoLogo" Width="64" Height="64" CornerRadius="15" HorizontalAlignment="Left" Margin="0,0,0,16" Background="#3A3A3C"/>
-            <TextBlock x:Name="TutoEtape" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
-            <TextBlock x:Name="TutoTitre" FontSize="18" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-            <TextBlock x:Name="TutoTexte" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="19"/>
-            <Grid Margin="0,18,0,0">
-              <StackPanel x:Name="TutoPoints" Orientation="Horizontal" VerticalAlignment="Center"/>
+            <Border x:Name="TutoLogo" Width="68" Height="68" CornerRadius="16" HorizontalAlignment="Left" Margin="0,0,0,18" Background="#3A3A3C"/>
+            <TextBlock x:Name="TutoEtape" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+            <TextBlock x:Name="TutoTitre" FontSize="21" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock x:Name="TutoTexte" FontSize="13.5" Foreground="#B8FFFFFF" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20"/>
+            <!-- Avancement du tour : une capsule qui se remplit -->
+            <Grid x:Name="TutoPiste" Height="4" Margin="0,20,0,0">
+              <Border CornerRadius="2" Background="#2EFFFFFF"/>
+              <Border x:Name="TutoRemplissage" CornerRadius="2" Background="{StaticResource Accent}" HorizontalAlignment="Left" Width="0"/>
+            </Grid>
+            <Grid Margin="0,16,0,0">
+              <Button x:Name="TutoPasser" Style="{StaticResource Lien}" Foreground="#98989F" Content="Passer le tour" HorizontalAlignment="Left" Margin="-6,0,0,0"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="TutoPasser" Style="{StaticResource Lien}" Foreground="#98989F" Content="Passer" Margin="0,0,6,0"/>
-                <Button x:Name="TutoPrecedent" Style="{StaticResource Secondaire}" Content="Retour" FontSize="13" Padding="14,6"/>
-                <Button x:Name="TutoSuivant" Style="{StaticResource Pilule}" Content="Suivant" FontSize="13" Padding="18,6" Margin="8,0,0,0"/>
+                <Button x:Name="TutoPrecedent" Style="{StaticResource Secondaire}" Content="Retour" FontSize="13" Padding="16,7"/>
+                <Button x:Name="TutoSuivant" Style="{StaticResource Pilule}" Content="Suivant" FontSize="13" Padding="20,7" Margin="8,0,0,0"/>
               </StackPanel>
             </Grid>
           </StackPanel>
@@ -2178,7 +2245,8 @@ function New-ImageBrush([string]$Chemin, [int]$Largeur = 0) {
         $bi = New-Object Windows.Media.Imaging.BitmapImage
         $bi.BeginInit()
         $bi.CacheOption = 'OnLoad'
-        if ($Largeur -gt 0) { $bi.DecodePixelWidth = $Largeur }
+        # Décodage proportionnel à l'agrandissement de l'interface (1440p, 4K) pour garder des images nettes
+        if ($Largeur -gt 0) { $bi.DecodePixelWidth = [int]($Largeur * $(if ($Script:EchelleImages) { $Script:EchelleImages } else { 1 })) }
         $bi.UriSource = New-Object Uri($Chemin)
         $bi.EndInit()
         $bi.Freeze()
@@ -2378,6 +2446,16 @@ function Update-LignePropre {
     $C.TxtPropreSous.Text = "Met de côté $detail avant d'installer, pour éviter les mélanges. Rien n'est supprimé."
 }
 
+function Split-NomPack([string]$Nom) {
+    # « Miami [ BUG QuantV ] » : nom « Miami » + étiquette « BUG QuantV » affichée en pastille
+    $etiquette = ''
+    if ($Nom -match '^(.*?)\s*\[\s*([^\]]+?)\s*\]\s*(.*)$') {
+        $etiquette = $Matches[2]
+        $Nom = ($Matches[1] + ' ' + $Matches[3]).Trim()
+    }
+    return [pscustomobject]@{ Nom = $Nom; Etiquette = $etiquette }
+}
+
 function Set-Hero([string]$Chemin) {
     # Affiche le visuel en entier (quel que soit son format) sur un fond flou du même visuel
     $C = $Script:C
@@ -2389,8 +2467,9 @@ function Set-Hero([string]$Chemin) {
     $C.HeroCouverture.Background = $net
     $src = $net.ImageSource
     $ratio = if ($src.PixelHeight -gt 0) { $src.PixelWidth / $src.PixelHeight } else { 1 }
-    $h = 220
-    $l = [Math]::Min($h * $ratio, [Math]::Max(220, $C.HeroGrille.ActualWidth - 40))
+    # Pochette : 230 px de haut, et jamais plus large que 40 % de l'en-tête (visuels très larges)
+    $h = 230
+    $l = [Math]::Min($h * $ratio, [Math]::Max(180, $C.HeroGrille.ActualWidth * 0.4))
     if ($l -lt $h * $ratio) { $h = $l / $ratio }
     $C.HeroCouverture.Width = $l
     $C.HeroCouverture.Height = $h
@@ -2402,10 +2481,12 @@ function Show-Pack([int]$Index) {
     if ($Index -lt 0) { return }
     $Script:IndexPack = $Index
     $p = $Script:Packs[$Index]
-    $C.TxtNomPack.Text = [string]$p.nom
+    $n = Split-NomPack ([string]$p.nom)
+    $C.TxtNomPack.Text = $n.Nom
+    $C.TxtEtiquette.Text = $n.Etiquette
+    $C.BadgeEtiquette.Visibility = if ($n.Etiquette) { 'Visible' } else { 'Collapsed' }
     $morceaux = @()
     if ($p.version) { $morceaux += "Version $($p.version)" }
-    $morceaux += 'Pack graphique FiveM'
     if ($p.taille) { $morceaux += "$($p.taille) à télécharger" }
     $C.TxtVersion.Text = $morceaux -join '  ·  '
     $C.TxtDesc.Text = [string]$p.description
@@ -3445,23 +3526,47 @@ function Show-EtapeTuto([int]$Index) {
     $C.TutoPasser.Visibility = if ($Index -lt $n - 1) { 'Visible' } else { 'Collapsed' }
     $C.TutoSuivant.Content = if ($Index -eq 0) { 'Commencer le tour' } elseif ($Index -eq $n - 1) { 'Terminer' } else { 'Suivant' }
 
-    # Points de progression
-    $C.TutoPoints.Children.Clear()
-    for ($j = 0; $j -lt $n; $j++) {
-        $pt = New-Object Windows.Shapes.Ellipse
-        $pt.Width = 6; $pt.Height = 6; $pt.Margin = New-Object Windows.Thickness(0, 0, 5, 0)
-        $pt.Fill = if ($j -eq $Index) { $Script:BrosseAccent } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#48484A')) }
-        $null = $C.TutoPoints.Children.Add($pt)
-    }
-
-    $racine = $C.Racine
-    $racine.UpdateLayout()
-    $w = $racine.ActualWidth; $h = $racine.ActualHeight
-    $exterieur = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $w, $h)), 13, 13)
+    # Capsule d'avancement (animée d'une étape à l'autre)
     $C.TutoCarte.UpdateLayout()
+    $cible = ($C.TutoPiste.ActualWidth) * ($Index + 1) / [Math]::Max(1, $n)
+    $anim = New-Object Windows.Media.Animation.DoubleAnimation($cible, [TimeSpan]::FromMilliseconds(320))
+    $anim.EasingFunction = New-Object Windows.Media.Animation.CubicEase
+    $C.TutoRemplissage.BeginAnimation([Windows.FrameworkElement]::WidthProperty, $anim)
+    # Légère apparition de la carte à chaque étape
+    $fondu = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, [TimeSpan]::FromMilliseconds(220))
+    $C.TutoCarte.BeginAnimation([Windows.UIElement]::OpacityProperty, $fondu)
+
+    $Script:PlacementTuto = ''
+    Update-PlacementTuto
+    # La zone éclairée suit l'élément visé même s'il bouge (animation, défilement, redimensionnement, plein écran)
+    if (-not $Script:SuiviTuto) {
+        $Script:SuiviTuto = New-Object Windows.Threading.DispatcherTimer
+        $Script:SuiviTuto.Interval = [TimeSpan]::FromMilliseconds(33)
+        $Script:SuiviTuto.Add_Tick({
+            if ($Script:C.Tuto.Visibility -ne 'Visible') { $Script:SuiviTuto.Stop(); return }
+            try { Update-PlacementTuto } catch { }
+        })
+    }
+    $Script:SuiviTuto.Start()
+}
+
+function Update-PlacementTuto {
+    $C = $Script:C
+    $e = $Script:EtapesActives[$Script:EtapeTuto]
+    $racine = $C.Racine
+    $w = $racine.ActualWidth; $h = $racine.ActualHeight
     $cw = $C.TutoCarte.ActualWidth; $ch = $C.TutoCarte.ActualHeight
+    $rayon = if ($Script:Agrandi) { 0 } else { 13 }
+    $exterieur = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $w, $h)), $rayon, $rayon)
 
     $elements = @(Get-ElementsCible $e.Cible | Where-Object { $_ -and $_.IsVisible })
+    # Rien à refaire si la fenêtre et l'élément visé n'ont pas bougé depuis la dernière fois
+    $empreinte = "$w|$h|$cw|$ch|" + (@($elements | ForEach-Object {
+        $p = $_.TransformToAncestor($racine).Transform((New-Object Windows.Point(0, 0)))
+        '{0:0}/{1:0}/{2:0}/{3:0}' -f $p.X, $p.Y, $_.ActualWidth, $_.ActualHeight
+    }) -join ';')
+    if ($empreinte -eq $Script:PlacementTuto) { return }
+    $Script:PlacementTuto = $empreinte
     if ($elements.Count -gt 0) {
         # Zone à mettre en lumière (union des éléments ciblés)
         $x1 = [double]::MaxValue; $y1 = [double]::MaxValue; $x2 = 0.0; $y2 = 0.0
@@ -3494,7 +3599,48 @@ function Show-EtapeTuto([int]$Index) {
     $C.TutoCarte.Margin = New-Object Windows.Thickness($gauche, $haut, 0, 0)
 }
 
+# ---- Taille de la fenêtre : fixe, calée sur la résolution de l'écran
+#
+# L'interface est dessinée une seule fois pour 1600 x 960 (taille de référence), puis agrandie d'un bloc :
+#   écran 1080p -> 1600 x 960   ·   1440p -> 2133 x 1280   ·   4K -> 3200 x 1920   (pixels réels)
+# Même mise en page partout : rien ne se décale, le tutoriel tombe toujours au même endroit.
+$Script:LargeurRef = 1600
+$Script:HauteurRef = 960
+$Script:MargeOmbre = 18
+
+function Get-FormatEcran([int]$HauteurForcee = 0) {
+    $ecran = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position)
+    # Facteur d'échelle Windows (100 %, 150 %, 200 %...) : pixels réels par unité WPF
+    $dpi = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height / [Windows.SystemParameters]::PrimaryScreenHeight
+    if ($dpi -le 0) { $dpi = 1.0 }
+    $hEcran = if ($HauteurForcee -gt 0) { $HauteurForcee } else { $ecran.Bounds.Height }
+    $nom, $hauteur = if ($hEcran -ge 2160) { '4K', 1920 } elseif ($hEcran -ge 1440) { '1440p', 1280 } elseif ($hEcran -ge 1080) { '1080p', 960 } else { 'Petit écran', 960 }
+    $reel = $hauteur / $Script:HauteurRef
+    if ($HauteurForcee -le 0) {
+        # Écran plus petit que prévu (portable 768p, barre des tâches épaisse) : on réduit pour tout faire tenir
+        $wa = $ecran.WorkingArea
+        $omb = 2 * $Script:MargeOmbre * $dpi
+        $reel = [Math]::Min($reel, [Math]::Min(($wa.Height - $omb) / $Script:HauteurRef, ($wa.Width - $omb) / $Script:LargeurRef))
+    } else { $dpi = 1.0 }
+    return [pscustomobject]@{ Nom = $nom; Reel = $reel; Echelle = $reel / $dpi; Dpi = $dpi; Ecran = $ecran }
+}
+
+function Set-TailleFenetre($Format) {
+    $f = $Script:Fenetre
+    $e = $Format.Echelle
+    $Script:C.Cadre.LayoutTransform = New-Object Windows.Media.ScaleTransform($e, $e)
+    $f.Width = $Script:LargeurRef * $e + 2 * $Script:MargeOmbre
+    $f.Height = $Script:HauteurRef * $e + 2 * $Script:MargeOmbre
+    # Centrée sur l'écran où se trouve la souris
+    $wa = $Format.Ecran.WorkingArea; $d = $Format.Dpi
+    $f.Left = $wa.Left / $d + ($wa.Width / $d - $f.Width) / 2
+    $f.Top = [Math]::Max($wa.Top / $d, $wa.Top / $d + ($wa.Height / $d - $f.Height) / 2)
+}
 function Start-Interface {
+    # Format de l'écran avant tout chargement d'image : les images sont décodées à la bonne finesse (nettes en 4K)
+    $forcee = if ($CaptureEcran -match '^\d+$') { [int]$CaptureEcran } else { 0 }
+    $Script:FormatEcran = Get-FormatEcran $forcee
+    $Script:EchelleImages = [Math]::Max(1.0, $Script:FormatEcran.Reel)
     $config = Get-Config
     $Script:Config = $config
     $Script:Packs = @($config.packs)
@@ -3528,7 +3674,7 @@ function Start-Interface {
     }
 
     $Script:C = @{}
-    $noms = 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
@@ -3549,7 +3695,7 @@ function Start-Interface {
             'CarteDerniereActu', 'TxtDerniereTitre', 'TxtDerniereTexte', 'BtnVoirCommu',
             'BadgePerf', 'TxtPerf', 'AvertPerf', 'TxtAvertPerf', 'ZoneGalerie', 'GalImage', 'GalPrec', 'GalSuiv', 'TxtGalCompte', 'GalMiniatures',
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
-            'TutoTexte', 'TutoPoints', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
+            'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
     $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
@@ -3568,6 +3714,9 @@ function Start-Interface {
             $s.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $s.ActualWidth, $s.ActualHeight)), $r, $r)
         })
     }
+    # Galerie et comparateur grandissent avec la fenêtre (proportion ~2,2:1, entre 300 et 500 px de haut)
+    $C.ZoneGalerie.Add_SizeChanged({ param($s, $e) $Script:C.CadreGalerie.Height = [Math]::Max(300, [Math]::Min(500, $s.ActualWidth / 2.2)) })
+    $C.ZoneComparateur.Add_SizeChanged({ param($s, $e) $Script:C.Comparateur.Height = [Math]::Max(300, [Math]::Min(500, $s.ActualWidth / 2.2)) })
     # Compte à rebours du prochain pack (mis à jour chaque seconde quand la page est affichée)
     $Script:Minuteur = New-Object Windows.Threading.DispatcherTimer
     $Script:Minuteur.Interval = [TimeSpan]::FromSeconds(1)
@@ -3657,7 +3806,15 @@ function Start-Interface {
         if ($p.version) { $morceaux += "Version $($p.version)" }
         if ($p.taille) { $morceaux += [string]$p.taille }
         $base = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' }
-        [pscustomobject]@{ Nom = [string]$p.nom; Base = $base; Sous = $base }
+        $n = Split-NomPack ([string]$p.nom)
+        $vignette = $null
+        if ($p.image) { $ch = Get-ImageApercu ([string]$p.image); if ($ch) { $vignette = New-ImageBrush $ch 96 } }
+        if (-not $vignette) { $vignette = New-ImageBrush $Script:FichierLogo 96 }
+        if ($vignette) { $vignette.Stretch = 'UniformToFill'; $vignette.Freeze(); $vignette = $vignette.PSObject.BaseObject }   # objet WPF brut : la liaison XAML n'accepte pas l'enveloppe PowerShell
+        [pscustomobject]@{
+            Nom = $n.Nom; Base = $base; Sous = $base; Vignette = $vignette
+            Etiquette = $n.Etiquette; EtiquetteVisible = $(if ($n.Etiquette) { [Windows.Visibility]::Visible } else { [Windows.Visibility]::Collapsed })
+        }
     })
     $C.ListePacks.ItemsSource = $Script:ElementsPacks
     $Script:Outils = @(
@@ -3681,6 +3838,7 @@ function Start-Interface {
     $C.BtnFermer.Add_Click({ if (-not $Script:Occupe) { $Script:Fenetre.Close() } })
     $C.BtnReduire.Add_Click({ $Script:Fenetre.WindowState = 'Minimized' })
     $win.Add_Closing({ param($s, $e) if ($Script:Occupe) { $e.Cancel = $true } })
+    Set-TailleFenetre $Script:FormatEcran
 
     $C.AlerteOui.Add_Click({ $Script:ReponseAlerte = $true;  if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
     $C.AlerteNon.Add_Click({ $Script:ReponseAlerte = $false; if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
