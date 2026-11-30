@@ -1,6 +1,6 @@
-# 7734 : l'appli officielle de nos packs graphiques est dispo
+# 7734 : l'appli officielle de mes packs graphiques est dispo
 
-Fini les installations à la main : **7734** installe nos packs FiveM en un clic et met chaque fichier au bon endroit.
+Fini les installations à la main : **7734** installe mes packs FiveM en un clic et met chaque fichier au bon endroit.
 
 **Télécharger :** https://github.com/CR43K3L/7734-packs-fivem/releases/latest
 Lance `7734.Setup.exe`, clique sur **Installer**, c'est tout. Un petit tuto te guide au premier lancement.

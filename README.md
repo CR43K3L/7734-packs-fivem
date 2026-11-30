@@ -5,7 +5,7 @@
 <h1 align="center">7734 · Packs graphiques FiveM</h1>
 
 <p align="center">
-  Installez nos packs graphiques FiveM en un clic, sans toucher à un seul fichier.<br>
+  Installez mes packs graphiques FiveM en un clic, sans toucher à un seul fichier.<br>
   <a href="https://github.com/CR43K3L/7734-packs-fivem/releases/latest"><b>⬇ Télécharger 7734 pour Windows</b></a>
 </p>
 
@@ -44,7 +44,7 @@ L'application se met à jour toute seule : quand une nouvelle version sort, elle
 
 ---
 
-## Pour l'équipe 7734 : publier une mise à jour
+## Publier une mise à jour (pour moi)
 
 Prérequis : Windows, [GitHub CLI](https://cli.github.com/) connecté (`gh auth login`).
 

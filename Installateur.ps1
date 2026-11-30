@@ -1169,7 +1169,7 @@ function Send-VoteSondage($Sondage, [string]$Choix) {
     } catch [Net.WebException] {
         throw "Le vote n'a pas pu être envoyé. Vérifiez votre connexion Internet et réessayez."
     }
-    if ($final -match 'accounts\.google\.com') { throw 'Le formulaire du sondage demande une connexion Google : prévenez l''équipe 7734.' }
+    if ($final -match 'accounts\.google\.com') { throw 'Le formulaire du sondage demande une connexion Google : signalez-le sur le Discord.' }
 }
 
 function Get-ResultatsSondage($Sondage) {
@@ -2828,7 +2828,7 @@ function Invoke-VerifMiseAJour {
 
 $Script:EtapesTuto = @(
     @{ Cible = $null; Logo = $true; Titre = 'Bienvenue sur 7734'
-       Texte = 'Installez nos packs graphiques FiveM en un clic, sans toucher à un seul fichier. L''application s''ouvre en mode administrateur pour pouvoir modifier le dossier de GTA V. Ce petit tour vous montre l''essentiel en moins d''une minute.' },
+       Texte = 'Installez mes packs graphiques FiveM en un clic, sans toucher à un seul fichier. L''application s''ouvre en mode administrateur pour pouvoir modifier le dossier de GTA V. Ce petit tour vous montre l''essentiel en moins d''une minute.' },
     @{ Cible = 'packs'; Titre = 'Choisissez un pack'
        Texte = 'Cliquez sur un pack pour voir son aperçu, sa taille et ce qu''il contient.' },
     @{ Cible = 'installer'; Titre = 'Installez-le en un clic'
@@ -2842,7 +2842,7 @@ $Script:EtapesTuto = @(
     @{ Cible = 'outil3'; Titre = 'Un souci ? Revenez en arrière'
        Texte = 'Chaque installation et chaque réglage est sauvegardé. Ici, annulez la dernière modification ou revenez à votre installation d''avant.' },
     @{ Cible = 'outil4'; Titre = 'La communauté'
-       Texte = 'Les actus 7734, le Discord, et les sondages pour choisir nos prochains packs. Un badge « Nouveau » s''affiche quand il y a du neuf.' },
+       Texte = 'Les actus 7734, le Discord, et les sondages pour choisir mes prochains packs. Un badge « Nouveau » s''affiche quand il y a du neuf.' },
     @{ Cible = $null; Logo = $true; Titre = 'C''est parti !'
        Texte = 'Choisissez votre pack et cliquez sur Installer. Vous pourrez revoir ce tutoriel à tout moment avec le bouton « ? » en haut à gauche.' }
 )

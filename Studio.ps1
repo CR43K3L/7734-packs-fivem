@@ -42,8 +42,12 @@ function Set-Prop($Objet, [string]$Nom, $Valeur) {
     if ($Objet.PSObject.Properties[$Nom]) { $Objet.$Nom = $Valeur } else { $Objet | Add-Member -NotePropertyName $Nom -NotePropertyValue $Valeur }
 }
 
+function Get-Empreinte { return (Get-FileHash -LiteralPath $Script:FichierPacks -Algorithm SHA256).Hash }
+
 function Read-Contenu {
     $Script:Cfg = Get-Content -LiteralPath $Script:FichierPacks -Raw -Encoding UTF8 | ConvertFrom-Json
+    # État du fichier à l'ouverture : sert à repérer une modification faite ailleurs pendant que le Studio est ouvert
+    $Script:EmpreinteLue = Get-Empreinte
     $Script:Depot = [string]$Script:Cfg.depot_github
     $Script:ListePacks = New-Object Collections.ArrayList
     foreach ($p in @($Script:Cfg.packs)) { if ($p) { $null = $Script:ListePacks.Add($p) } }
@@ -51,7 +55,10 @@ function Read-Contenu {
     foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
 }
 
-function Save-Contenu {
+function Save-Contenu([switch]$Forcer) {
+    if (-not $Forcer -and (Test-Path -LiteralPath $Script:FichierPacks) -and (Get-Empreinte) -ne $Script:EmpreinteLue) {
+        throw 'MODIFIE_AILLEURS'
+    }
     Set-Prop $Script:Cfg 'packs' @($Script:ListePacks.ToArray())
     Set-Prop $Script:Cfg 'actus' @($Script:ListeActus.ToArray())
     $json = $Script:Cfg | ConvertTo-Json -Depth 8
@@ -59,6 +66,25 @@ function Save-Contenu {
     $json = $json -replace '\\u0027', "'" -replace '\\u0026', '&' -replace '\\u003c', '<' -replace '\\u003e', '>'
     $null = $json | ConvertFrom-Json   # vérification
     [IO.File]::WriteAllText($Script:FichierPacks, $json, (New-Object Text.UTF8Encoding $false))
+    $Script:EmpreinteLue = Get-Empreinte
+}
+
+function Save-ContenuProtege {
+    # Enregistre, sauf si packs.json a changé ailleurs : on demande alors quoi faire.
+    # Renvoie $true si le contenu du Studio a été enregistré, $false s'il a été rechargé depuis le fichier.
+    try { Save-Contenu; return $true } catch {
+        if ($_.Exception.Message -ne 'MODIFIE_AILLEURS') { throw }
+    }
+    $recharger = Show-Alerte 'Le contenu a changé ailleurs' 'packs.json a été modifié en dehors du Studio pendant qu''il était ouvert. « Recharger » affiche cette nouvelle version (vos changements en cours dans le Studio sont abandonnés). « Écraser » garde la version du Studio.' $true 'Recharger' 'Écraser'
+    if ($recharger) {
+        Read-Contenu
+        Update-ListePacks 0; Update-ListeActus 0; Show-Sondage
+        $Script:Chargement = $true; $Script:S.TxtDiscord.Text = [string]$Script:Cfg.discord; $Script:Chargement = $false
+        $Script:Modifie = $false; Update-EtatPublication
+        return $false
+    }
+    Save-Contenu -Forcer
+    return $true
 }
 
 function Set-Modifie {
@@ -732,7 +758,7 @@ function Show-PageStudio([string]$Nom) {
 function Invoke-Publication {
     # Enregistre packs.json et images\, puis publie sur GitHub (les applis lisent packs.json au lancement)
     $C = $Script:S
-    Save-Contenu
+    if (-not (Save-ContenuProtege)) { return }   # rechargé depuis le fichier : rien à publier tel quel
     $C.BtnPublier.IsEnabled = $false
     $C.BtnPublier.Content = 'Publication…'
     Invoke-Rafraichir
@@ -805,7 +831,9 @@ function Start-Studio {
     $win.Add_Closing({
         param($s, $e)
         if ($Script:Modifie) {
-            try { Save-Contenu } catch { }
+            $enregistre = $true
+            try { $enregistre = Save-ContenuProtege } catch { }
+            if (-not $enregistre) { $e.Cancel = $true; return }   # rechargé : on laisse le Studio ouvert sur la nouvelle version
             if (Show-Alerte 'Publier avant de quitter ?' 'Vos modifications sont enregistrées sur ce PC, mais les joueurs ne les voient pas encore.' $true 'Publier' 'Quitter') {
                 $e.Cancel = $true
                 Invoke-Publication
@@ -930,7 +958,7 @@ function Start-Studio {
         $nv = $C.TxtNouvelleVersion.Text.Trim(); $notes = $C.TxtNotesVersion.Text.Trim()
         if (-not $notes) { $null = Show-Alerte 'Notes manquantes' 'Écrivez en quelques lignes ce qui change : les joueurs le verront dans la fenêtre de mise à jour.'; return }
         if (-not (Show-Alerte "Publier la version $nv ?" 'L''appli est reconstruite puis publiée sur GitHub. Tous les joueurs recevront la mise à jour à leur prochain lancement.' $true 'Publier')) { return }
-        Save-Contenu
+        if (-not (Save-ContenuProtege)) { return }
         $C.BtnPublierVersion.IsEnabled = $false; $C.BtnPublierVersion.Content = 'Publication… (1 à 2 min)'; Invoke-Rafraichir
         $log = Join-Path $env:TEMP '7734-studio-publication.log'
         $proc = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',

@@ -342,7 +342,7 @@ function Start-Interface {
             $C.ChkBureau.IsChecked = Test-Path -LiteralPath $Script:LnkBureau
         } else {
             $Script:Mode = 'install'
-            $C.SousTitre.Text = "Packs graphiques FiveM  ·  version $($Script:Version)`nInstallez nos packs en un clic, sans toucher à un seul fichier."
+            $C.SousTitre.Text = "Packs graphiques FiveM  ·  version $($Script:Version)`nInstallez mes packs en un clic, sans toucher à un seul fichier."
             $C.BtnPrincipal.Content = 'Installer'
         }
         $C.TxtDossier.Text = 'Installé dans AppData\Local\Programs\7734  ·  sans droits administrateur'
