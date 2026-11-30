@@ -46,7 +46,16 @@
                       "lien":  "https://drive.google.com/file/d/1yeH4_0morAh-kuhu9HS_VKltOrwMZo89/view?usp=sharing",
                       "image":  "images/new-york.png",
                       "dossier_gta":  true,
-                      "performance":  "lourd"
+                      "performance":  "lourd",
+                      "comparaisons":  [
+                                           {
+                                               "titre":  "",
+                                               "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-avant-1.png",
+                                               "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png"
+                                           }
+                                       ],
+                      "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-avant-1.png",
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png"
                   },
                   {
                       "nom":  "Miami",
