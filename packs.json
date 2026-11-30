@@ -16,7 +16,9 @@
                       "performance":  "moyen",
                       "galerie":  [
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-galerie-1.png"
-                                  ]
+                                  ],
+                      "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-avant.png",
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres.png"
                   },
                   {
                       "nom":  "Las Vegas",
