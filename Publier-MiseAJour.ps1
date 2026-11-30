@@ -1,4 +1,4 @@
-# Publie une nouvelle version de 7734 pour la communauté.
+﻿# Publie une nouvelle version de 7734 pour la communauté.
 #
 #   Nouvelle version de l'application (les joueurs la reçoivent au prochain lancement) :
 #     .\Publier-MiseAJour.ps1 -Version 1.0.1 -Notes "Ajout du pack Tokyo"
@@ -17,8 +17,15 @@ $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 function Invoke-Commande([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') a échoué (code $LASTEXITCODE)." }
+    # git/gh écrivent leur progression sur la sortie d'erreur même quand tout va bien :
+    # seul le code de retour indique un échec (sinon PowerShell 5 s'arrête à tort quand la sortie est redirigée)
+    $ancien = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $ancien }
+    if ($code -ne 0) { throw "$Exe $($Arguments -join ' ') a échoué (code $code)." }
 }
 
 $null = Get-Content 'packs.json' -Raw -Encoding UTF8 | ConvertFrom-Json   # packs.json doit être valide

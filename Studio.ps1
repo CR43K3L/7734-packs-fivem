@@ -154,8 +154,15 @@ function Format-TailleFr([double]$Octets) {
 }
 
 function Invoke-Git([string[]]$Arguments) {
-    $sortie = & git @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "git $($Arguments[0]) a échoué : $(($sortie | Out-String).Trim())" }
+    # Git écrit sa progression (ex. « To https://github.com/... ») sur la sortie d'erreur, même quand tout va bien.
+    # Avec ErrorActionPreference = Stop, PowerShell 5 la prendrait pour une erreur : seul le code de retour compte.
+    $ancien = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $sortie = @(& git @Arguments 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $ancien }
+    if ($code -ne 0) { throw "git $($Arguments[0]) a échoué : $(($sortie -join ' ').Trim())" }
     return $sortie
 }
 

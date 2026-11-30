@@ -1069,6 +1069,14 @@ function Test-CarteAncienne([string]$Nom) {
     return $false
 }
 
+function Test-EnbPlugins([string]$FiveM) {
+    # Les packs 7734 font tourner leur ENB via FiveM.app\plugins\d3d11.dll (« ENBSeries for GTA 5 »)
+    $f = Join-Path $FiveM 'plugins\d3d11.dll'
+    if (-not (Test-Path -LiteralPath $f)) { return $false }
+    $v = (Get-Item -LiteralPath $f).VersionInfo
+    return ([string]$v.ProductName -like '*ENB*') -or ([string]$v.FileDescription -like '*ENB*')
+}
+
 function Test-ReShadeAutorise([string]$FiveM) {
     # QuantV : ReShade doit être autorisé dans CitizenFX.ini ([Addons] ReShade5=ID:...)
     $ini = Join-Path $FiveM 'CitizenFX.ini'
@@ -1113,8 +1121,15 @@ function Install-QuantV([string]$Zip, [string]$FiveM, [hashtable]$Choix) {
         $nom = [IO.Path]::GetFileNameWithoutExtension($Zip)
         Write-Journal ("QuantV : Part1{0}, {1} option(s){2}." -f $(if ($Choix.Variante) { " + Part2 ($($Choix.Variante))" } else { '' }), @($Choix.Options).Count, $(if ($Choix.Preset) { ", preset $($Choix.Preset)" } else { '' }))
         $plan = [pscustomobject]@{ Fichiers = $fichiers; Ignores = @() }
-        # Étape 1 de la procédure officielle : l'ancien ReShade est mis de côté (restaurable)
-        Install-Plan @{ nom = $nom; version = ''; type = 'maj' } $plan $sources $true $FiveM $null 0 @('plugins\d3d11.dll', 'plugins\dxgi.dll', 'plugins\ReShade.asi')
+        # Étape 1 de la procédure officielle : l'ancien ReShade est mis de côté (restaurable).
+        # Exception : si le pack installé utilise un ENB (plugins\d3d11.dll), on le garde, sinon l'ENB ne se charge plus.
+        $aRetirer = @('plugins\dxgi.dll', 'plugins\ReShade.asi')
+        if ($Choix.GarderEnb -and (Test-EnbPlugins $FiveM)) {
+            Write-Journal 'ENB du pack détecté (plugins\d3d11.dll) : il est conservé.'
+        } else {
+            $aRetirer = @('plugins\d3d11.dll') + $aRetirer
+        }
+        Install-Plan @{ nom = $nom; version = ''; type = 'maj' } $plan $sources $true $FiveM $null 0 $aRetirer
     } finally { $z.Dispose() }
 
     if ($Choix.Cache) {
@@ -2423,7 +2438,11 @@ function Select-FichierMaj([string]$Chemin) {
         Initialize-OptionsQuantV $Script:InfosQuantV
         $C.ZoneQuantV.Visibility = 'Visible'
         $C.BtnInstallerMaj.Content = 'Installer QuantV'
-        $C.TxtNoteImport.Text = 'Procédure officielle QuantV : l''ancien ReShade (d3d11.dll, dxgi.dll) est mis de côté, puis Part1 et Part2 sont installés avec vos options. Annulable depuis Sauvegardes.'
+        $C.TxtNoteImport.Text = if ($Script:CheminFiveM -and (Test-EnbPlugins $Script:CheminFiveM)) {
+            'ENB du pack détecté : il est conservé. Seule la partie QuantV (ReShade, addon, shaders, .rpf) est mise à jour, avec vos options. Annulable depuis Sauvegardes.'
+        } else {
+            'Procédure officielle QuantV : l''ancien ReShade (d3d11.dll, dxgi.dll) est mis de côté, puis Part1 et Part2 sont installés avec vos options. Annulable depuis Sauvegardes.'
+        }
     } else {
         $C.TxtDepotSous.Text = "$taille  ·  prêt à installer"
         $C.ZoneQuantV.Visibility = 'Collapsed'
@@ -2523,6 +2542,7 @@ function Get-ChoixQuantV {
         Options  = @($c.Options | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })
         Preset   = $preset
         Cache    = [bool]$c.Cache.IsChecked
+        GarderEnb = $true   # l'ENB des packs est toujours conservé
     }
 }
 
@@ -3697,7 +3717,8 @@ function Start-Interface {
             $resume = 'Part1 + Part2'
             if ($choix.Options.Count -gt 0) { $resume += ' + {0} option{1}' -f $choix.Options.Count, $(if ($choix.Options.Count -gt 1) { 's' } else { '' }) }
             if ($choix.Preset) { $resume += ' + preset' }
-            if (-not (Show-Alerte "Installer « $nom » ?" "$resume. L'ancien ReShade est mis de côté (pas supprimé) et tout reste annulable depuis Sauvegardes." $true 'Installer')) { return }
+            $detailEnb = if (Test-EnbPlugins $Script:CheminFiveM) { ' L''ENB de votre pack est conservé.' } else { '' }
+            if (-not (Show-Alerte "Installer « $nom » ?" "$resume. L'ancien ReShade est mis de côté (pas supprimé) et tout reste annulable depuis Sauvegardes.$detailEnb" $true 'Installer')) { return }
             Invoke-Operation $Script:C.BtnInstallerMaj 'Installation…' {
                 Install-QuantV $f $Script:CheminFiveM $choix
                 Set-Progression 100 'QuantV installé.'
