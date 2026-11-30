@@ -1,0 +1,980 @@
+﻿# 7734 Studio : gestion du contenu de l'application (packs, actualités, sondage, Discord) et publication.
+# Lancé par le raccourci « 7734 Studio ». Modifie packs.json et images\, puis publie sur GitHub.
+
+param([string]$Capture, [string]$CapturePage, [switch]$SansInterface)
+
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+# Moteur de l'application (liens Drive, lecture des formulaires Google, utilitaires).
+# Ses paramètres arrivent dans ce même contexte : on garde les nôtres de côté.
+$capStudio = $Capture; $pageStudio = $CapturePage; $sansUI = $SansInterface
+. (Join-Path $PSScriptRoot 'Installateur.ps1') -ChargerSeulement
+$Capture = $capStudio; $CapturePage = $pageStudio; $SansInterface = $sansUI
+
+function New-ImageBrush([string]$Chemin, [int]$Largeur = 0) {
+    if (-not $Chemin -or -not (Test-Path -LiteralPath $Chemin)) { return $null }
+    try {
+        $bi = New-Object Windows.Media.Imaging.BitmapImage
+        $bi.BeginInit(); $bi.CacheOption = 'OnLoad'
+        if ($Largeur -gt 0) { $bi.DecodePixelWidth = $Largeur }
+        $bi.UriSource = New-Object Uri($Chemin); $bi.EndInit(); $bi.Freeze()
+        $b = New-Object Windows.Media.ImageBrush($bi); $b.Stretch = 'UniformToFill'
+        return $b
+    } catch { return $null }
+}
+
+function Get-ImageApercu([string]$Lien) {
+    try {
+        $cache = Join-Path $env:TEMP ('7734studio_' + [Math]::Abs($Lien.GetHashCode()) + '.img')
+        if (-not (Test-Path -LiteralPath $cache)) { (New-Object Net.WebClient).DownloadFile($Lien, $cache) }
+        return $cache
+    } catch { return $null }
+}
+
+$Script:FichierPacks = Join-Path $PSScriptRoot 'packs.json'
+$Script:Fr = [Globalization.CultureInfo]'fr-FR'
+$Script:Modifie = $false
+$Script:Chargement = $false
+
+# ---------------------------------------------------------------- Données
+
+function Set-Prop($Objet, [string]$Nom, $Valeur) {
+    if ($Objet.PSObject.Properties[$Nom]) { $Objet.$Nom = $Valeur } else { $Objet | Add-Member -NotePropertyName $Nom -NotePropertyValue $Valeur }
+}
+
+function Read-Contenu {
+    $Script:Cfg = Get-Content -LiteralPath $Script:FichierPacks -Raw -Encoding UTF8 | ConvertFrom-Json
+    $Script:Depot = [string]$Script:Cfg.depot_github
+    $Script:ListePacks = New-Object Collections.ArrayList
+    foreach ($p in @($Script:Cfg.packs)) { if ($p) { $null = $Script:ListePacks.Add($p) } }
+    $Script:ListeActus = New-Object Collections.ArrayList
+    foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
+}
+
+function Save-Contenu {
+    Set-Prop $Script:Cfg 'packs' @($Script:ListePacks.ToArray())
+    Set-Prop $Script:Cfg 'actus' @($Script:ListeActus.ToArray())
+    $json = $Script:Cfg | ConvertTo-Json -Depth 8
+    # ConvertTo-Json (PowerShell 5) échappe certains caractères : on les remet lisibles
+    $json = $json -replace '\\u0027', "'" -replace '\\u0026', '&' -replace '\\u003c', '<' -replace '\\u003e', '>'
+    $null = $json | ConvertFrom-Json   # vérification
+    [IO.File]::WriteAllText($Script:FichierPacks, $json, (New-Object Text.UTF8Encoding $false))
+}
+
+function Set-Modifie {
+    if ($Script:Chargement) { return }
+    $Script:Modifie = $true
+    Update-EtatPublication
+}
+
+function Get-Slug([string]$Texte) {
+    $t = $Texte.Normalize([Text.NormalizationForm]::FormD)
+    $t = -join ($t.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })
+    $t = ($t.ToLower() -replace '[^a-z0-9]+', '-').Trim('-')
+    if (-not $t) { $t = 'pack' }
+    return $t
+}
+
+function Get-UrlImage([string]$Fichier) {
+    # Adresse publique sur GitHub : fonctionne aussi pour les applis déjà installées
+    return "https://raw.githubusercontent.com/$($Script:Depot)/main/images/$Fichier"
+}
+
+function Get-CheminImageLocal([string]$Valeur) {
+    if (-not $Valeur) { return $null }
+    $m = [regex]::Match($Valeur, '/main/(images/.+)$')
+    $rel = if ($m.Success) { $m.Groups[1].Value } elseif ($Valeur -notmatch '://') { $Valeur } else { $null }
+    if ($rel) {
+        $p = Join-Path $PSScriptRoot ($rel -replace '/', '\')
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    if ($Valeur -match '://') { return Get-ImageApercu $Valeur }
+    return $null
+}
+
+function Test-LienDrive([string]$Lien) {
+    # Vérifie qu'un lien Google Drive est public et renvoie le nom et la taille du fichier
+    if ($Lien -match '/folders/') { throw 'C''est un lien de DOSSIER. Il faut le lien du fichier .zip (clic droit sur le fichier > Partager > Copier le lien).' }
+    $id = Get-DriveId $Lien
+    if (-not $id) { throw 'Ce n''est pas un lien Google Drive valide.' }
+    $req = [Net.HttpWebRequest]::Create("https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t")
+    $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    $req.Timeout = 15000
+    $req.AddRange([long]0, [long]0)
+    try { $resp = $req.GetResponse() } catch [Net.WebException] {
+        throw 'Fichier introuvable ou non partagé. Sur Google Drive : Partager > Accès général > « Tous les utilisateurs disposant du lien ».'
+    }
+    try {
+        if ($resp.ContentType -like 'text/html*') { throw 'Google Drive ne donne pas le fichier : vérifiez le partage (« Tous les utilisateurs disposant du lien »).' }
+        $total = 0L
+        $cr = [string]$resp.Headers['Content-Range']
+        if ($cr -match '/(\d+)$') { $total = [long]$Matches[1] } else { $total = $resp.ContentLength }
+        $nom = [regex]::Match([string]$resp.Headers['Content-Disposition'], 'filename="([^"]+)"').Groups[1].Value
+        return [pscustomobject]@{ Nom = $nom; Taille = $total }
+    } finally { $resp.Close() }
+}
+
+function Format-TailleFr([double]$Octets) {
+    if ($Octets -ge 1GB) { return ($Octets / 1GB).ToString('0.0', $Script:Fr) + ' Go' }
+    return ($Octets / 1MB).ToString('0', $Script:Fr) + ' Mo'
+}
+
+function Invoke-Git([string[]]$Arguments) {
+    $sortie = & git @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "git $($Arguments[0]) a échoué : $(($sortie | Out-String).Trim())" }
+    return $sortie
+}
+
+if ($SansInterface) { return }
+
+# ---------------------------------------------------------------- Interface
+
+$Script:Xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="7734 Studio" Width="1120" Height="760"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#FF375F"/>
+    <SolidColorBrush x:Key="Carte" Color="#2C2C2E"/>
+    <SolidColorBrush x:Key="Texte" Color="#F5F5F7"/>
+    <SolidColorBrush x:Key="Texte2" Color="#98989F"/>
+    <FontFamily x:Key="Icones">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+    <Style x:Key="Pilule" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="{StaticResource Accent}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="20,8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="17" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.88"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Secondaire" TargetType="Button" BasedOn="{StaticResource Pilule}">
+      <Setter Property="Background" Value="#3A3A3C"/>
+    </Style>
+    <Style x:Key="Icone" TargetType="Button" BasedOn="{StaticResource Pilule}">
+      <Setter Property="Background" Value="#3A3A3C"/>
+      <Setter Property="FontFamily" Value="{StaticResource Icones}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="11,8"/>
+    </Style>
+    <Style x:Key="Lien" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="Transparent" Padding="6,4"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Feu" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button"><Ellipse Width="12" Height="12" Fill="{TemplateBinding Background}"/></ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Champ" TargetType="TextBox">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="CaretBrush" Value="#F5F5F7"/>
+      <Setter Property="SelectionBrush" Value="{StaticResource Accent}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="10,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="b" CornerRadius="8" Background="#1C1C1E" BorderBrush="#3A3A3C" BorderThickness="1">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Etiquette" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#98989F"/>
+      <Setter Property="Margin" Value="2,16,0,6"/>
+    </Style>
+    <Style x:Key="Aide" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#8E8E93"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="2,6,0,0"/>
+      <Setter Property="LineHeight" Value="17"/>
+    </Style>
+    <Style x:Key="Titre" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="26"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+    </Style>
+    <Style x:Key="Interrupteur" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="piste" Width="46" Height="28" CornerRadius="14" Background="#48484A">
+              <Ellipse x:Name="bouton" Width="24" Height="24" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="piste" Property="Background" Value="#30D158"/>
+                <Setter TargetName="bouton" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="bouton" Property="Margin" Value="0,0,2,0"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" CornerRadius="8" Padding="10,7" Margin="0,1" Background="Transparent"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#262628"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="6"/>
+      <Setter Property="MinWidth" Value="6"/>
+      <Setter Property="Margin" Value="0,4,2,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="3" Background="#50FFFFFF"/></ControlTemplate></Thumb.Template></Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Border Margin="18" CornerRadius="14" Background="#1C1C1E" BorderBrush="#3A3A3C" BorderThickness="1">
+    <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55"/></Border.Effect>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="240"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Barre latérale -->
+      <Border Grid.Column="0" CornerRadius="13,0,0,13" Background="#161618" BorderBrush="#2A2A2C" BorderThickness="0,0,1,0">
+        <DockPanel Margin="16,14,12,16">
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+            <Button x:Name="BtnFermer" Style="{StaticResource Feu}" Background="#FF5F57"/>
+            <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Margin="8,0,0,0"/>
+            <Button Style="{StaticResource Feu}" Background="#48484A" Margin="8,0,0,0"/>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,22,0,0">
+            <Border x:Name="Logo" Width="46" Height="46" CornerRadius="11" Background="#2C2C2E"/>
+            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+              <TextBlock Text="Studio" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+              <TextBlock Text="Gestion de l'appli 7734" FontSize="12" Foreground="{StaticResource Texte2}"/>
+            </StackPanel>
+          </StackPanel>
+
+          <Border DockPanel.Dock="Bottom" CornerRadius="12" Background="{StaticResource Carte}" Padding="14,12">
+            <StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Ellipse x:Name="PointEtat" Width="8" Height="8" Fill="#30D158" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtEtat" Text="Tout est en ligne" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="8,0,0,0"/>
+              </StackPanel>
+              <TextBlock x:Name="TxtEtatSous" Text="Les joueurs voient la même chose que vous." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+              <Button x:Name="BtnPublier" Style="{StaticResource Pilule}" Content="Publier" IsEnabled="False"/>
+            </StackPanel>
+          </Border>
+
+          <ListBox x:Name="Nav" Margin="0,24,0,12" Background="Transparent" BorderThickness="0">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="26" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+
+      <Grid Grid.Column="1" Margin="0,40,0,0">
+
+        <!-- PACKS -->
+        <Grid x:Name="PagePacks" Margin="28,0,28,24">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
+            <TextBlock Text="Packs" Style="{StaticResource Titre}"/>
+            <TextBlock Text="Liens Google Drive, descriptions et images. Les joueurs voient les changements à leur prochain lancement après « Publier »." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+          </StackPanel>
+          <DockPanel Grid.Row="1" Margin="0,0,18,0">
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
+              <Button x:Name="BtnPackAjouter" Style="{StaticResource Pilule}" Content="+ Ajouter" Padding="14,7"/>
+              <Button x:Name="BtnPackHaut" Style="{StaticResource Icone}" Content="&#xE70E;" Margin="6,0,0,0" ToolTip="Monter"/>
+              <Button x:Name="BtnPackBas" Style="{StaticResource Icone}" Content="&#xE70D;" Margin="6,0,0,0" ToolTip="Descendre"/>
+              <Button x:Name="BtnPackSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0" ToolTip="Supprimer"/>
+            </StackPanel>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="6">
+              <ListBox x:Name="LstPacks" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel>
+                      <TextBlock Text="{Binding nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                      <TextBlock Text="{Binding taille}" FontSize="11" Foreground="White" Opacity="0.55"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+          </DockPanel>
+          <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="FormPack" Margin="0,0,12,0">
+              <TextBlock Text="Nom" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+              <TextBox x:Name="TxtNom" Style="{StaticResource Champ}"/>
+              <TextBlock Text="Description" Style="{StaticResource Etiquette}"/>
+              <TextBox x:Name="TxtDescription" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="70" VerticalScrollBarVisibility="Auto"/>
+              <TextBlock Text="Lien Google Drive du fichier .zip" Style="{StaticResource Etiquette}"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="TxtLien" Style="{StaticResource Champ}"/>
+                <Button x:Name="BtnVerifier" Grid.Column="1" Style="{StaticResource Secondaire}" Content="Vérifier" Margin="8,0,0,0"/>
+              </Grid>
+              <TextBlock x:Name="TxtVerif" Style="{StaticResource Aide}" Text="Collez le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule."/>
+              <Grid Margin="0,0,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Taille affichée" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtTaille" Style="{StaticResource Champ}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Version du pack (facultatif)" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtVersion" Style="{StaticResource Champ}"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock Style="{StaticResource Aide}" Text="Nouveau lien Drive, ou nouvelle version : les joueurs qui ont ce pack reçoivent « Mise à jour disponible » au lancement."/>
+              <Border CornerRadius="10" Background="{StaticResource Carte}" Padding="14,10" Margin="0,16,0,0">
+                <Grid>
+                  <StackPanel>
+                    <TextBlock Text="Modifie le dossier de GTA V" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                    <TextBlock Text="À cocher si le zip contient un dossier « GTA V » (ENB) : l'appli vérifie l'accès avant de télécharger." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,60,0"/>
+                  </StackPanel>
+                  <CheckBox x:Name="ChkGta" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+              </Border>
+              <TextBlock Text="Images" Style="{StaticResource Etiquette}"/>
+              <UniformGrid Columns="3">
+                <StackPanel Margin="0,0,10,0">
+                  <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
+                  <TextBlock Text="Couverture (carrée)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
+                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                </StackPanel>
+                <StackPanel Margin="5,0,5,0">
+                  <Border x:Name="ImgAvant" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
+                  <TextBlock Text="Avant (capture en jeu)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
+                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnAvant" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnAvantX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                </StackPanel>
+                <StackPanel Margin="10,0,0,0">
+                  <Border x:Name="ImgApres" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
+                  <TextBlock Text="Après (même endroit)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
+                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnApres" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnApresX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                </StackPanel>
+              </UniformGrid>
+              <TextBlock Style="{StaticResource Aide}" Text="Avant / après : deux captures prises au même endroit, sans puis avec le pack. Le comparateur n'apparaît que si les deux sont là."/>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- ACTUALITÉS -->
+        <Grid x:Name="PageActus" Margin="28,0,28,24" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
+            <TextBlock Text="Actualités" Style="{StaticResource Titre}"/>
+            <TextBlock Text="Elles s'affichent dans l'onglet Communauté de l'appli, avec un badge « Nouveau »." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
+          </StackPanel>
+          <DockPanel Grid.Row="1" Margin="0,0,18,0">
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
+              <Button x:Name="BtnActuAjouter" Style="{StaticResource Pilule}" Content="+ Nouvelle" Padding="14,7"/>
+              <Button x:Name="BtnActuHaut" Style="{StaticResource Icone}" Content="&#xE70E;" Margin="6,0,0,0"/>
+              <Button x:Name="BtnActuBas" Style="{StaticResource Icone}" Content="&#xE70D;" Margin="6,0,0,0"/>
+              <Button x:Name="BtnActuSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0"/>
+            </StackPanel>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="6">
+              <ListBox x:Name="LstActus" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel>
+                      <TextBlock Text="{Binding titre}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Text="{Binding date}" FontSize="11" Foreground="White" Opacity="0.55"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+          </DockPanel>
+          <StackPanel x:Name="FormActu" Grid.Row="1" Grid.Column="1">
+            <TextBlock Text="Titre" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+            <TextBox x:Name="TxtActuTitre" Style="{StaticResource Champ}"/>
+            <TextBlock Text="Texte" Style="{StaticResource Etiquette}"/>
+            <TextBox x:Name="TxtActuTexte" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="130" VerticalScrollBarVisibility="Auto"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <StackPanel>
+                <TextBlock Text="Date affichée" Style="{StaticResource Etiquette}"/>
+                <TextBox x:Name="TxtActuDate" Style="{StaticResource Champ}"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="Lien « En savoir plus » (facultatif)" Style="{StaticResource Etiquette}"/>
+                <TextBox x:Name="TxtActuLien" Style="{StaticResource Champ}"/>
+              </StackPanel>
+            </Grid>
+            <TextBlock x:Name="TxtAucuneActuS" Style="{StaticResource Aide}" Text="Aucune actualité : cliquez sur « + Nouvelle »." Margin="2,16,0,0"/>
+          </StackPanel>
+        </Grid>
+
+        <!-- SONDAGE -->
+        <ScrollViewer x:Name="PageSondage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="28,0,28,24">
+            <TextBlock Text="Sondage" Style="{StaticResource Titre}"/>
+            <TextBlock Text="Une question pour choisir vos prochains packs. Les joueurs votent en un clic dans l'onglet Communauté." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+
+            <Border x:Name="CarteActuel" CornerRadius="14" Background="{StaticResource Carte}" Padding="18,14" Margin="0,18,0,0">
+              <Grid>
+                <StackPanel Margin="0,0,170,0">
+                  <TextBlock x:Name="TxtSEtat" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                  <TextBlock x:Name="TxtSQuestion" FontSize="17" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtSOptions" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtSResultats" FontSize="13" Foreground="{StaticResource Texte}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                </StackPanel>
+                <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Button x:Name="BtnVoirResultats" Style="{StaticResource Secondaire}" Content="Voir les résultats"/>
+                  <Button x:Name="BtnFinSondage" Style="{StaticResource Lien}" Foreground="#FF453A" Content="Retirer le sondage" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <TextBlock Text="1. CRÉER LE FORMULAIRE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,24,0,8"/>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+              <Grid>
+                <TextBlock Margin="0,0,190,0" TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource Texte}" LineHeight="20"
+                           Text="Créez un formulaire Google avec UNE question « Choix multiples » (ex. « Quel pack pour la suite ? » avec Tokyo, Dubaï, Paris). Puis : Envoyer &gt; icône lien &gt; Copier."/>
+                <Button x:Name="BtnCreerForm" Style="{StaticResource Secondaire}" Content="Créer un formulaire" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+
+            <TextBlock Text="2. COLLER SON LIEN" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,20,0,8"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBox x:Name="TxtLienForm" Style="{StaticResource Champ}"/>
+              <Button x:Name="BtnLireForm" Grid.Column="1" Style="{StaticResource Pilule}" Content="Utiliser ce formulaire" Margin="8,0,0,0"/>
+            </Grid>
+            <TextBlock x:Name="TxtFormInfo" Style="{StaticResource Aide}" Text="Le Studio lit la question et les choix tout seul."/>
+
+            <TextBlock Text="3. AFFICHER LES RÉSULTATS DANS L'APPLI (FACULTATIF)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,20,0,8"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBox x:Name="TxtLienCsv" Style="{StaticResource Champ}"/>
+              <Button x:Name="BtnTesterCsv" Grid.Column="1" Style="{StaticResource Secondaire}" Content="Tester" Margin="8,0,0,0"/>
+            </Grid>
+            <TextBlock x:Name="TxtCsvInfo" Style="{StaticResource Aide}"
+                       Text="Dans le formulaire : Réponses &gt; Associer à Sheets. Dans la feuille : Fichier &gt; Partager &gt; Publier sur le Web &gt; « Valeurs séparées par des virgules (.csv) » &gt; Publier. Collez ce lien ici : les joueurs verront les pourcentages après avoir voté."/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- RÉGLAGES -->
+        <ScrollViewer x:Name="PageReglages" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="28,0,28,24">
+            <TextBlock Text="Réglages" Style="{StaticResource Titre}"/>
+            <TextBlock Text="Discord" Style="{StaticResource Etiquette}" Margin="2,20,0,6"/>
+            <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
+            <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais). Le bouton « Rejoindre le Discord » apparaît dans l'onglet Communauté."/>
+
+            <TextBlock Text="NOUVELLE VERSION DE L'APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
+            <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
+              <StackPanel>
+                <TextBlock x:Name="TxtVersionActuelle" FontSize="13" Foreground="{StaticResource Texte}"/>
+                <TextBlock Text="Seulement si le code de l'appli a changé. Pour les packs, actus et sondages, « Publier » suffit." FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Grid Margin="0,12,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <TextBlock Text="Numéro" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                    <TextBox x:Name="TxtNouvelleVersion" Style="{StaticResource Champ}"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Text="Ce qui change (affiché aux joueurs)" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                    <TextBox x:Name="TxtNotesVersion" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="80"/>
+                  </StackPanel>
+                </Grid>
+                <Button x:Name="BtnPublierVersion" Style="{StaticResource Pilule}" Content="Publier cette version" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Alerte -->
+      <Border x:Name="Voile" Grid.ColumnSpan="2" CornerRadius="13" Background="#A6000000" Visibility="Collapsed">
+        <Border Width="360" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="22,22,22,18">
+          <StackPanel>
+            <TextBlock x:Name="AlerteTitre" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Texte}" TextAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="AlerteMessage" FontSize="12.5" Foreground="{StaticResource Texte2}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="18"/>
+            <Grid Margin="0,18,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Button x:Name="AlerteNon" Style="{StaticResource Secondaire}" Content="Annuler"/>
+              <Button x:Name="AlerteOui" Grid.Column="2" Style="{StaticResource Pilule}" Content="OK"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Border>
+    </Grid>
+  </Border>
+</Window>
+'@
+
+function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false, [string]$Oui = 'OK', [string]$Non = 'Annuler') {
+    $C = $Script:S
+    $C.AlerteTitre.Text = $Titre; $C.AlerteMessage.Text = $Message
+    $C.AlerteOui.Content = $Oui; $C.AlerteNon.Content = $Non
+    if ($Question) {
+        $C.AlerteNon.Visibility = 'Visible'
+        [Windows.Controls.Grid]::SetColumn($C.AlerteOui, 2); [Windows.Controls.Grid]::SetColumnSpan($C.AlerteOui, 1)
+    } else {
+        $C.AlerteNon.Visibility = 'Collapsed'
+        [Windows.Controls.Grid]::SetColumn($C.AlerteOui, 0); [Windows.Controls.Grid]::SetColumnSpan($C.AlerteOui, 3)
+    }
+    $C.Voile.Visibility = 'Visible'
+    if (-not $Script:Fenetre.IsVisible) { return $true }
+    $Script:Reponse = $false
+    $Script:Cadre = New-Object Windows.Threading.DispatcherFrame
+    [Windows.Threading.Dispatcher]::PushFrame($Script:Cadre)
+    $C.Voile.Visibility = 'Collapsed'
+    return $Script:Reponse
+}
+
+function Invoke-Rafraichir { $Script:Fenetre.Dispatcher.Invoke([Action]{ }, [Windows.Threading.DispatcherPriority]::Background) }
+
+function Set-Image($Bordure, [string]$Valeur) {
+    $chemin = Get-CheminImageLocal $Valeur
+    $Bordure.Background = if ($chemin) { New-ImageBrush $chemin 400 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E')) }
+}
+
+function Update-EtatPublication {
+    $C = $Script:S
+    if ($Script:Modifie) {
+        $C.PointEtat.Fill = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#FF9F0A'))
+        $C.TxtEtat.Text = 'Modifications non publiées'
+        $C.TxtEtatSous.Text = 'Enregistrées sur ce PC. Cliquez sur Publier pour les envoyer aux joueurs.'
+        $C.BtnPublier.IsEnabled = $true
+    } else {
+        $C.PointEtat.Fill = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#30D158'))
+        $C.TxtEtat.Text = 'Tout est en ligne'
+        $C.TxtEtatSous.Text = 'Les joueurs voient la même chose que vous.'
+        $C.BtnPublier.IsEnabled = $false
+    }
+}
+
+# ---- Packs
+
+function Show-PackForm {
+    $C = $Script:S
+    $p = $C.LstPacks.SelectedItem
+    $C.FormPack.IsEnabled = [bool]$p
+    if (-not $p) { return }
+    $Script:Chargement = $true
+    $C.TxtNom.Text = [string]$p.nom
+    $C.TxtDescription.Text = [string]$p.description
+    $C.TxtLien.Text = [string]$p.lien
+    $C.TxtTaille.Text = [string]$p.taille
+    $C.TxtVersion.Text = [string]$p.version
+    $C.ChkGta.IsChecked = [bool]$p.dossier_gta
+    $C.TxtVerif.Text = 'Collez le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule.'
+    Set-Image $C.ImgCouv ([string]$p.image)
+    Set-Image $C.ImgAvant ([string]$p.avant)
+    Set-Image $C.ImgApres ([string]$p.apres)
+    $Script:Chargement = $false
+}
+
+function Update-ListePacks([int]$Selection) {
+    $C = $Script:S
+    $C.LstPacks.ItemsSource = $null
+    $C.LstPacks.ItemsSource = $Script:ListePacks
+    if ($Script:ListePacks.Count -gt 0) { $C.LstPacks.SelectedIndex = [Math]::Max(0, [Math]::Min($Selection, $Script:ListePacks.Count - 1)) }
+    Show-PackForm
+}
+
+function Set-ChampPack([string]$Nom, $Valeur) {
+    if ($Script:Chargement) { return }
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    Set-Prop $p $Nom $Valeur
+    Set-Modifie
+}
+
+function Select-ImagePack([string]$Champ, [string]$Suffixe) {
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'Choisir une image'
+    $dlg.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'
+    if (-not $dlg.ShowDialog($Script:Fenetre)) { return }
+    $ext = [IO.Path]::GetExtension($dlg.FileName).ToLower()
+    $nom = (Get-Slug ([string]$p.nom)) + "-$Suffixe$ext"
+    $dest = Join-Path $PSScriptRoot "images\$nom"
+    [IO.Directory]::CreateDirectory((Split-Path $dest)) | Out-Null
+    Copy-Item -LiteralPath $dlg.FileName -Destination $dest -Force
+    Set-ChampPack $Champ (Get-UrlImage $nom)
+    Show-PackForm
+}
+
+# ---- Actualités
+
+function Show-ActuForm {
+    $C = $Script:S
+    $a = $C.LstActus.SelectedItem
+    $C.TxtAucuneActuS.Visibility = if ($Script:ListeActus.Count -eq 0) { 'Visible' } else { 'Collapsed' }
+    foreach ($t in $C.TxtActuTitre, $C.TxtActuTexte, $C.TxtActuDate, $C.TxtActuLien) { $t.IsEnabled = [bool]$a }
+    $Script:Chargement = $true
+    $C.TxtActuTitre.Text = if ($a) { [string]$a.titre } else { '' }
+    $C.TxtActuTexte.Text = if ($a) { [string]$a.texte } else { '' }
+    $C.TxtActuDate.Text = if ($a) { [string]$a.date } else { '' }
+    $C.TxtActuLien.Text = if ($a) { [string]$a.lien } else { '' }
+    $Script:Chargement = $false
+}
+
+function Update-ListeActus([int]$Selection) {
+    $C = $Script:S
+    $C.LstActus.ItemsSource = $null
+    $C.LstActus.ItemsSource = $Script:ListeActus
+    if ($Script:ListeActus.Count -gt 0) { $C.LstActus.SelectedIndex = [Math]::Max(0, [Math]::Min($Selection, $Script:ListeActus.Count - 1)) }
+    Show-ActuForm
+}
+
+function Set-ChampActu([string]$Nom, $Valeur) {
+    if ($Script:Chargement) { return }
+    $a = $Script:S.LstActus.SelectedItem
+    if (-not $a) { return }
+    Set-Prop $a $Nom $Valeur
+    Set-Modifie
+}
+
+# ---- Sondage
+
+function Show-Sondage {
+    $C = $Script:S
+    $s = $Script:Cfg.sondage
+    $Script:Chargement = $true
+    if ($s -and $s.question) {
+        $C.TxtSEtat.Text = 'SONDAGE EN COURS'
+        $C.TxtSQuestion.Text = [string]$s.question
+        $C.TxtSOptions.Text = 'Choix : ' + (@($s.options) -join '  ·  ')
+        $C.TxtSResultats.Text = ''
+        $C.BtnVoirResultats.Visibility = 'Visible'; $C.BtnFinSondage.Visibility = 'Visible'
+        $C.TxtLienForm.Text = [string]$s.formulaire
+        $C.TxtLienCsv.Text = [string]$s.resultats_csv
+    } else {
+        $C.TxtSEtat.Text = 'AUCUN SONDAGE'
+        $C.TxtSQuestion.Text = 'Pas de sondage en cours'
+        $C.TxtSOptions.Text = 'Suivez les étapes ci-dessous pour en lancer un.'
+        $C.TxtSResultats.Text = ''
+        $C.BtnVoirResultats.Visibility = 'Collapsed'; $C.BtnFinSondage.Visibility = 'Collapsed'
+        $C.TxtLienCsv.Text = ''
+    }
+    $Script:Chargement = $false
+}
+
+# ---- Navigation
+
+function Show-PageStudio([string]$Nom) {
+    $C = $Script:S
+    foreach ($p in 'PagePacks', 'PageActus', 'PageSondage', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
+}
+
+function Invoke-Publication {
+    # Enregistre packs.json et images\, puis publie sur GitHub (les applis lisent packs.json au lancement)
+    $C = $Script:S
+    Save-Contenu
+    $C.BtnPublier.IsEnabled = $false
+    $C.BtnPublier.Content = 'Publication…'
+    Invoke-Rafraichir
+    try {
+        $null = Invoke-Git @('add', 'packs.json', 'images')
+        $enAttente = @(& git diff --cached --name-only 2>$null)
+        if ($enAttente.Count -eq 0) {
+            $Script:Modifie = $false; Update-EtatPublication
+            $null = Show-Alerte 'Rien de nouveau' 'Le contenu en ligne est déjà à jour.'
+            return
+        }
+        $null = Invoke-Git @('commit', '-m', 'Mise à jour du contenu (packs, actualités, sondage)')
+        $null = Invoke-Git @('push')
+        $Script:Modifie = $false
+        Update-EtatPublication
+        $null = Show-Alerte 'Publié !' 'C''est en ligne. Les joueurs verront les changements à leur prochain lancement de 7734 (jusqu''à 5 minutes de délai côté GitHub).'
+    } catch {
+        $null = Show-Alerte 'Publication impossible' $_.Exception.Message
+        Update-EtatPublication
+    } finally {
+        $C.BtnPublier.Content = 'Publier'
+    }
+}
+
+function Start-Studio {
+    Read-Contenu
+    $dll = Join-Path $PSScriptRoot 'sortie\BarreDesTaches.dll'
+    if (Test-Path -LiteralPath $dll) { try { Add-Type -Path $dll; [BarreDesTaches]::DefinirIdentite('7734.Studio') } catch { } }
+
+    $win = [Windows.Markup.XamlReader]::Parse($Script:Xaml)
+    $Script:Fenetre = $win
+    $Script:S = @{}
+    $noms = 'BtnFermer', 'BtnReduire', 'Logo', 'PointEtat', 'TxtEtat', 'TxtEtatSous', 'BtnPublier', 'Nav',
+            'PagePacks', 'BtnPackAjouter', 'BtnPackHaut', 'BtnPackBas', 'BtnPackSuppr', 'LstPacks', 'FormPack', 'TxtNom', 'TxtDescription',
+            'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'ImgAvant',
+            'BtnAvant', 'BtnAvantX', 'ImgApres', 'BtnApres', 'BtnApresX',
+            'PageActus', 'BtnActuAjouter', 'BtnActuHaut', 'BtnActuBas', 'BtnActuSuppr', 'LstActus', 'FormActu', 'TxtActuTitre',
+            'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
+            'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
+            'BtnCreerForm', 'TxtLienForm', 'BtnLireForm', 'TxtFormInfo', 'TxtLienCsv', 'BtnTesterCsv', 'TxtCsvInfo',
+            'PageReglages', 'TxtDiscord', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
+            'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui'
+    foreach ($n in $noms) { $Script:S[$n] = $win.FindName($n) }
+    $C = $Script:S
+
+    $logo = Join-Path $PSScriptRoot 'logo.png'
+    $b = New-ImageBrush $logo 160
+    if ($b) { $C.Logo.Background = $b }
+    try {
+        $ico = New-Object Windows.Media.Imaging.BitmapImage
+        $ico.BeginInit(); $ico.CacheOption = 'OnLoad'; $ico.DecodePixelWidth = 256; $ico.UriSource = New-Object Uri($logo); $ico.EndInit()
+        $win.Icon = $ico
+    } catch { }
+
+    $Script:Pages = @(
+        [pscustomobject]@{ Nom = 'Packs';       Icone = [string][char]0xE8F1; Page = 'PagePacks' },
+        [pscustomobject]@{ Nom = 'Actualités';  Icone = [string][char]0xE8BD; Page = 'PageActus' },
+        [pscustomobject]@{ Nom = 'Sondage';     Icone = [string][char]0xE8FD; Page = 'PageSondage' },
+        [pscustomobject]@{ Nom = 'Réglages';    Icone = [string][char]0xE713; Page = 'PageReglages' }
+    )
+    $C.Nav.ItemsSource = $Script:Pages
+    $C.Nav.Add_SelectionChanged({ $i = $Script:S.Nav.SelectedIndex; if ($i -ge 0) { Show-PageStudio $Script:Pages[$i].Page } })
+
+    # Fenêtre
+    $win.Add_MouseLeftButtonDown({ try { $Script:Fenetre.DragMove() } catch { } })
+    $C.BtnReduire.Add_Click({ $Script:Fenetre.WindowState = 'Minimized' })
+    $C.BtnFermer.Add_Click({ $Script:Fenetre.Close() })
+    $C.AlerteOui.Add_Click({ $Script:Reponse = $true; if ($Script:Cadre) { $Script:Cadre.Continue = $false } })
+    $C.AlerteNon.Add_Click({ $Script:Reponse = $false; if ($Script:Cadre) { $Script:Cadre.Continue = $false } })
+    $win.Add_Closing({
+        param($s, $e)
+        if ($Script:Modifie) {
+            try { Save-Contenu } catch { }
+            if (Show-Alerte 'Publier avant de quitter ?' 'Vos modifications sont enregistrées sur ce PC, mais les joueurs ne les voient pas encore.' $true 'Publier' 'Quitter') {
+                $e.Cancel = $true
+                Invoke-Publication
+            }
+        }
+    })
+    $C.BtnPublier.Add_Click({ Invoke-Publication })
+
+    # Packs
+    $C.LstPacks.Add_SelectionChanged({ Show-PackForm })
+    $C.TxtNom.Add_TextChanged({ Set-ChampPack 'nom' $Script:S.TxtNom.Text; if (-not $Script:Chargement) { $Script:S.LstPacks.Items.Refresh() } })
+    $C.TxtDescription.Add_TextChanged({ Set-ChampPack 'description' $Script:S.TxtDescription.Text })
+    $C.TxtLien.Add_TextChanged({ Set-ChampPack 'lien' $Script:S.TxtLien.Text.Trim() })
+    $C.TxtTaille.Add_TextChanged({ Set-ChampPack 'taille' $Script:S.TxtTaille.Text; if (-not $Script:Chargement) { $Script:S.LstPacks.Items.Refresh() } })
+    $C.TxtVersion.Add_TextChanged({ Set-ChampPack 'version' $Script:S.TxtVersion.Text.Trim() })
+    $C.ChkGta.Add_Click({ Set-ChampPack 'dossier_gta' ([bool]$Script:S.ChkGta.IsChecked) })
+    $C.BtnVerifier.Add_Click({
+        $C = $Script:S
+        $C.TxtVerif.Text = 'Vérification…'; Invoke-Rafraichir
+        try {
+            $r = Test-LienDrive $C.TxtLien.Text.Trim()
+            $C.TxtTaille.Text = Format-TailleFr $r.Taille
+            $C.TxtVerif.Text = "✓ Lien valide et public : $($r.Nom), $(Format-TailleFr $r.Taille)."
+        } catch { $C.TxtVerif.Text = '✗ ' + $_.Exception.Message }
+    })
+    $C.BtnCouv.Add_Click({ Select-ImagePack 'image' 'couverture' })
+    $C.BtnAvant.Add_Click({ Select-ImagePack 'avant' 'avant' })
+    $C.BtnApres.Add_Click({ Select-ImagePack 'apres' 'apres' })
+    $C.BtnCouvX.Add_Click({ Set-ChampPack 'image' ''; Show-PackForm })
+    $C.BtnAvantX.Add_Click({ Set-ChampPack 'avant' ''; Show-PackForm })
+    $C.BtnApresX.Add_Click({ Set-ChampPack 'apres' ''; Show-PackForm })
+    $C.BtnPackAjouter.Add_Click({
+        $null = $Script:ListePacks.Add([pscustomobject]@{ nom = 'Nouveau pack'; version = ''; taille = ''; description = ''; lien = ''; image = ''; avant = ''; apres = ''; dossier_gta = $false })
+        Set-Modifie
+        Update-ListePacks ($Script:ListePacks.Count - 1)
+        $Script:S.TxtNom.Focus(); $Script:S.TxtNom.SelectAll()
+    })
+    $C.BtnPackSuppr.Add_Click({
+        $i = $Script:S.LstPacks.SelectedIndex
+        if ($i -lt 0) { return }
+        if (-not (Show-Alerte "Supprimer « $($Script:ListePacks[$i].nom) » ?" 'Il disparaîtra de l''appli après publication. Les joueurs qui l''ont installé le gardent.' $true 'Supprimer')) { return }
+        $Script:ListePacks.RemoveAt($i); Set-Modifie; Update-ListePacks $i
+    })
+    $C.BtnPackHaut.Add_Click({ $i = $Script:S.LstPacks.SelectedIndex; if ($i -gt 0) { $o = $Script:ListePacks[$i]; $Script:ListePacks.RemoveAt($i); $Script:ListePacks.Insert($i - 1, $o); Set-Modifie; Update-ListePacks ($i - 1) } })
+    $C.BtnPackBas.Add_Click({ $i = $Script:S.LstPacks.SelectedIndex; if ($i -ge 0 -and $i -lt $Script:ListePacks.Count - 1) { $o = $Script:ListePacks[$i]; $Script:ListePacks.RemoveAt($i); $Script:ListePacks.Insert($i + 1, $o); Set-Modifie; Update-ListePacks ($i + 1) } })
+
+    # Actualités
+    $C.LstActus.Add_SelectionChanged({ Show-ActuForm })
+    $C.TxtActuTitre.Add_TextChanged({ Set-ChampActu 'titre' $Script:S.TxtActuTitre.Text; if (-not $Script:Chargement) { $Script:S.LstActus.Items.Refresh() } })
+    $C.TxtActuTexte.Add_TextChanged({ Set-ChampActu 'texte' $Script:S.TxtActuTexte.Text })
+    $C.TxtActuDate.Add_TextChanged({ Set-ChampActu 'date' $Script:S.TxtActuDate.Text; if (-not $Script:Chargement) { $Script:S.LstActus.Items.Refresh() } })
+    $C.TxtActuLien.Add_TextChanged({ Set-ChampActu 'lien' $Script:S.TxtActuLien.Text.Trim() })
+    $C.BtnActuAjouter.Add_Click({
+        # Nouvelle actu en haut (la plus récente d'abord) ; son identifiant sert au badge « Nouveau »
+        $Script:ListeActus.Insert(0, [pscustomobject]@{ id = (Get-Date -Format 'yyyyMMddHHmmss'); date = (Get-Date -Format 'dd/MM/yyyy'); titre = 'Nouvelle actualité'; texte = ''; lien = '' })
+        Set-Modifie; Update-ListeActus 0
+        $Script:S.TxtActuTitre.Focus(); $Script:S.TxtActuTitre.SelectAll()
+    })
+    $C.BtnActuSuppr.Add_Click({
+        $i = $Script:S.LstActus.SelectedIndex
+        if ($i -lt 0) { return }
+        if (-not (Show-Alerte 'Supprimer cette actualité ?' ([string]$Script:ListeActus[$i].titre) $true 'Supprimer')) { return }
+        $Script:ListeActus.RemoveAt($i); Set-Modifie; Update-ListeActus $i
+    })
+    $C.BtnActuHaut.Add_Click({ $i = $Script:S.LstActus.SelectedIndex; if ($i -gt 0) { $o = $Script:ListeActus[$i]; $Script:ListeActus.RemoveAt($i); $Script:ListeActus.Insert($i - 1, $o); Set-Modifie; Update-ListeActus ($i - 1) } })
+    $C.BtnActuBas.Add_Click({ $i = $Script:S.LstActus.SelectedIndex; if ($i -ge 0 -and $i -lt $Script:ListeActus.Count - 1) { $o = $Script:ListeActus[$i]; $Script:ListeActus.RemoveAt($i); $Script:ListeActus.Insert($i + 1, $o); Set-Modifie; Update-ListeActus ($i + 1) } })
+
+    # Sondage
+    $C.BtnCreerForm.Add_Click({ Start-Process 'https://forms.new' })
+    $C.BtnLireForm.Add_Click({
+        $C = $Script:S
+        $C.TxtFormInfo.Text = 'Lecture du formulaire…'; Invoke-Rafraichir
+        try {
+            $f = Read-FormulaireGoogle $C.TxtLienForm.Text.Trim()
+            $ancien = $Script:Cfg.sondage
+            $memeForm = $ancien -and ([string]$ancien.formulaire -eq $f.Formulaire)
+            $s = [pscustomobject]@{
+                # Nouveau formulaire = nouvel identifiant : tout le monde peut voter à nouveau
+                id = if ($memeForm) { [string]$ancien.id } else { 's' + (Get-Date -Format 'yyyyMMddHHmmss') }
+                question = $f.Question; options = @($f.Options); formulaire = $f.Formulaire; entree = $f.Entree
+                resultats_csv = if ($memeForm) { [string]$ancien.resultats_csv } else { '' }
+            }
+            Set-Prop $Script:Cfg 'sondage' $s
+            Set-Modifie; Show-Sondage
+            $C.TxtFormInfo.Text = "✓ Formulaire lu : « $($f.Question) », $(@($f.Options).Count) choix. Cliquez sur Publier pour lancer le sondage."
+        } catch { $C.TxtFormInfo.Text = '✗ ' + $_.Exception.Message }
+    })
+    $C.TxtLienCsv.Add_TextChanged({
+        if ($Script:Chargement -or -not $Script:Cfg.sondage) { return }
+        Set-Prop $Script:Cfg.sondage 'resultats_csv' $Script:S.TxtLienCsv.Text.Trim(); Set-Modifie
+    })
+    $tester = {
+        $C = $Script:S
+        $s = $Script:Cfg.sondage
+        if (-not $s) { return }
+        $cible = if ($C.PageSondage.IsVisible -and $C.TxtCsvInfo.IsVisible) { $C.TxtCsvInfo } else { $C.TxtSResultats }
+        try {
+            $r = Get-ResultatsSondage $s
+            if (-not $r) { $C.TxtSResultats.Text = 'Ajoutez le lien des résultats (étape 3) pour les voir ici et dans l''appli.'; return }
+            $txt = "$($r.Total) vote$(if ($r.Total -gt 1) { 's' }) : " + ((@($r.Compte.Keys) | ForEach-Object { "$_ $($r.Compte[$_])" }) -join '  ·  ')
+            $C.TxtSResultats.Text = $txt
+            $C.TxtCsvInfo.Text = "✓ Résultats lus : $txt"
+        } catch { $C.TxtCsvInfo.Text = '✗ Lecture impossible : ' + $_.Exception.Message }
+    }
+    $C.BtnTesterCsv.Add_Click($tester)
+    $C.BtnVoirResultats.Add_Click($tester)
+    $C.BtnFinSondage.Add_Click({
+        if (-not (Show-Alerte 'Retirer le sondage ?' 'Il disparaîtra de l''appli après publication. Les réponses restent dans votre formulaire Google.' $true 'Retirer')) { return }
+        $Script:Cfg.PSObject.Properties.Remove('sondage'); Set-Modifie; Show-Sondage
+        $Script:S.TxtLienForm.Text = ''
+    })
+
+    # Réglages
+    $C.TxtDiscord.Text = [string]$Script:Cfg.discord
+    $C.TxtDiscord.Add_TextChanged({ if (-not $Script:Chargement) { Set-Prop $Script:Cfg 'discord' $Script:S.TxtDiscord.Text.Trim(); Set-Modifie } })
+    $version = (Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
+    $C.TxtVersionActuelle.Text = "Version actuelle : $version"
+    $v = [version]$version
+    $C.TxtNouvelleVersion.Text = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+    $C.BtnPublierVersion.Add_Click({
+        $C = $Script:S
+        $nv = $C.TxtNouvelleVersion.Text.Trim(); $notes = $C.TxtNotesVersion.Text.Trim()
+        if (-not $notes) { $null = Show-Alerte 'Notes manquantes' 'Écrivez en quelques lignes ce qui change : les joueurs le verront dans la fenêtre de mise à jour.'; return }
+        if (-not (Show-Alerte "Publier la version $nv ?" 'L''appli est reconstruite puis publiée sur GitHub. Tous les joueurs recevront la mise à jour à leur prochain lancement.' $true 'Publier')) { return }
+        Save-Contenu
+        $C.BtnPublierVersion.IsEnabled = $false; $C.BtnPublierVersion.Content = 'Publication… (1 à 2 min)'; Invoke-Rafraichir
+        $log = Join-Path $env:TEMP '7734-studio-publication.log'
+        $proc = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+            "& '$PSScriptRoot\Publier-MiseAJour.ps1' -Version '$nv' -Notes @'`n$notes`n'@ *> '$log'; exit `$LASTEXITCODE") -WindowStyle Hidden -PassThru
+        while (-not $proc.HasExited) { Invoke-Rafraichir; Start-Sleep -Milliseconds 200 }
+        $C.BtnPublierVersion.IsEnabled = $true; $C.BtnPublierVersion.Content = 'Publier cette version'
+        if ($proc.ExitCode -eq 0) {
+            $Script:Modifie = $false; Update-EtatPublication
+            $C.TxtVersionActuelle.Text = "Version actuelle : $nv"
+            $null = Show-Alerte "Version $nv publiée !" 'Les joueurs verront « Mise à jour disponible » à leur prochain lancement.'
+        } else {
+            $detail = (Get-Content $log -Tail 6 -ErrorAction SilentlyContinue) -join ' '
+            $null = Show-Alerte 'Publication impossible' "La version n'a pas été publiée. Détail : $detail"
+        }
+    })
+
+    # Démarrage
+    $C.LstPacks.ItemsSource = $Script:ListePacks
+    if ($Script:ListePacks.Count -gt 0) { $C.LstPacks.SelectedIndex = 0 }
+    Show-PackForm
+    $C.LstActus.ItemsSource = $Script:ListeActus
+    if ($Script:ListeActus.Count -gt 0) { $C.LstActus.SelectedIndex = 0 }
+    Show-ActuForm
+    Show-Sondage
+    $C.Nav.SelectedIndex = 0
+    if ($CapturePage) { $i = [array]::IndexOf(@($Script:Pages | ForEach-Object { $_.Page }), $CapturePage); if ($i -ge 0) { $C.Nav.SelectedIndex = $i } }
+    Update-EtatPublication
+
+    if ($Capture) {
+        $win.Add_ContentRendered({
+            $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$Script:Fenetre.ActualWidth, [int]$Script:Fenetre.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+            $rtb.Render($Script:Fenetre.Content)
+            $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder
+            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+            $fs = [IO.File]::Create($Capture); $enc.Save($fs); $fs.Close()
+            $Script:Modifie = $false
+            $Script:Fenetre.Close()
+        })
+    }
+    [void]$win.ShowDialog()
+}
+
+try {
+    Start-Studio
+} catch {
+    [void][Windows.MessageBox]::Show("Erreur au démarrage du Studio : $($_.Exception.Message)", '7734 Studio', 'OK', 'Error')
+}

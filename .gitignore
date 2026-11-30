@@ -5,3 +5,6 @@ source/Version.g.cs
 
 # Captures de travail
 apercu-*.png
+
+# Raccourcis (contiennent le chemin du PC)
+*.lnk

@@ -48,6 +48,8 @@ L'application se met à jour toute seule : quand une nouvelle version sort, elle
 
 Prérequis : Windows, [GitHub CLI](https://cli.github.com/) connecté (`gh auth login`).
 
+**Le plus simple : 7734 Studio.** Lancez `Studio.ps1` (raccourci « 7734 Studio ») pour modifier les liens des packs, ajouter un pack et ses images (couverture, avant / après), écrire des actualités, lancer un sondage Google Forms, puis cliquer sur **Publier**. Les scripts ci-dessous font la même chose en ligne de commande.
+
 **Changer la liste des packs** (lien Drive, description, nouveau pack) : modifiez `packs.json`, puis
 
 ```powershell

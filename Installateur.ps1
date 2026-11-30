@@ -24,6 +24,7 @@ $Script:DossierParam     = Join-Path $env:APPDATA 'InstallateurPacksGFX'
 $Script:FichierParam     = Join-Path $Script:DossierParam 'parametres.json'
 $Script:FichierReglages  = Join-Path $env:APPDATA 'CitizenFX\gta5_settings.xml'
 $Script:DossierSauvRegl  = Join-Path $Script:DossierParam 'sauvegardes-reglages'
+$Script:DossierTelechargements = Join-Path $env:LOCALAPPDATA '7734\telechargements'
 $Script:NomEtat          = '_packs_graphiques'
 $Script:DossiersCache    = @(
     @{ Nom = 'cache';             Libelle = 'Cache général';            Desc = 'Fichiers temporaires de FiveM' },
@@ -381,11 +382,35 @@ function Remove-ToutesCouches([string]$FiveM) {
 # ---------------------------------------------------------------- Téléchargement
 
 function Receive-FichierDrive([string]$Lien, [string]$Destination) {
+    # Téléchargement avec reprise : les octets reçus sont gardés dans "<Destination>.part".
+    # Coupure réseau : nouvelle tentative automatique ; appli fermée : la prochaine installation reprend.
     $id = Get-DriveId $Lien
     if (-not $id) { throw "Lien Google Drive invalide : $Lien" }
+    $partiel = "$Destination.part"
+    $coupures = 0
+    while ($true) {
+        try {
+            Receive-MorceauDrive $id $partiel
+            break
+        } catch [Net.WebException], [IO.IOException] {
+            $coupures++
+            if ($coupures -gt 5) {
+                throw "La connexion a coupé plusieurs fois. Relancez l'installation : le téléchargement reprendra là où il s'est arrêté."
+            }
+            Write-Journal "Connexion interrompue ($($_.Exception.Message)). Reprise dans 3 s ($coupures/5)…"
+            Set-Progression 0 "Connexion interrompue, reprise automatique…"
+            $fin = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $fin) { Invoke-Rafraichir; Start-Sleep -Milliseconds 100 }
+        }
+    }
+    if ([IO.File]::Exists($Destination)) { [IO.File]::Delete($Destination) }
+    [IO.File]::Move($partiel, $Destination)
+}
 
+function Receive-MorceauDrive([string]$Id, [string]$Partiel) {
+    $deja = if ([IO.File]::Exists($Partiel)) { (New-Object IO.FileInfo($Partiel)).Length } else { 0L }
     $cookies = New-Object Net.CookieContainer
-    $url = "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
+    $url = "https://drive.usercontent.google.com/download?id=$Id&export=download&confirm=t"
 
     for ($essai = 0; $essai -lt 3; $essai++) {
         $req = [Net.HttpWebRequest]::Create($url)
@@ -393,10 +418,20 @@ function Receive-FichierDrive([string]$Lien, [string]$Destination) {
         $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         $req.Timeout = 60000
         $req.ReadWriteTimeout = 120000
+        if ($deja -gt 0) { $req.AddRange([long]$deja) }   # reprise : seulement la suite du fichier
         try {
             $resp = $req.GetResponse()
         } catch [Net.WebException] {
-            throw "Google Drive a refusé le téléchargement (fichier introuvable ou non partagé ?). Détail : $($_.Exception.Message)"
+            $ex = $_.Exception
+            while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }
+            $r = if ($ex) { $ex.Response } else { $null }
+            if ($r) {
+                $code = [int]$r.StatusCode; $r.Close()
+                if ($code -eq 416) { return }   # rien à reprendre : le fichier est déjà complet
+                # Refus de Google (fichier introuvable, non partagé...) : inutile de réessayer
+                throw (New-Object Exception("Google Drive a refusé le téléchargement (code $code). Fichier introuvable ou non partagé ?"))
+            }
+            throw   # pas de réponse (réseau) : nouvelle tentative par l'appelant
         }
 
         if ($resp.ContentType -like 'text/html*') {
@@ -428,13 +463,22 @@ function Receive-FichierDrive([string]$Lien, [string]$Destination) {
             continue
         }
 
-        $total = $resp.ContentLength
+        if ([int]$resp.StatusCode -eq 206) {
+            # Google accepte la reprise : on complète le fichier partiel
+            $total = $deja + $resp.ContentLength
+            $mode = [IO.FileMode]::Append
+            Write-Journal ('Reprise du téléchargement à {0} sur {1}' -f (Format-Taille $deja), (Format-Taille $total))
+        } else {
+            $deja = 0L
+            $total = $resp.ContentLength
+            $mode = [IO.FileMode]::Create
+        }
         if ($total -gt 0) {
-            try { Assert-EspaceLibre $Destination ($total + 1GB) 'le téléchargement' } catch { $resp.Close(); throw }
-            Write-Journal ('Taille du pack : {0}' -f (Format-Taille $total))
+            try { Assert-EspaceLibre $Partiel (($total - $deja) + 1GB) 'le téléchargement' } catch { $resp.Close(); throw (New-Object Exception($_.Exception.Message)) }
+            if ($deja -eq 0) { Write-Journal ('Taille du pack : {0}' -f (Format-Taille $total)) }
         }
         $entree = $resp.GetResponseStream()
-        $sortie = [IO.File]::Create($Destination)
+        $sortie = New-Object IO.FileStream($Partiel, $mode, [IO.FileAccess]::Write)
         $tampon = New-Object byte[] 262144
         $recu = 0L
         $chrono = [Diagnostics.Stopwatch]::StartNew()
@@ -443,23 +487,32 @@ function Receive-FichierDrive([string]$Lien, [string]$Destination) {
             while (($n = $entree.Read($tampon, 0, $tampon.Length)) -gt 0) {
                 $sortie.Write($tampon, 0, $n)
                 $recu += $n
+                # Point d'accroche pour les tests : simule une coupure réseau
+                if ($Script:TestCoupureApres -and $recu -ge $Script:TestCoupureApres) {
+                    $Script:TestCoupureApres = 0
+                    throw (New-Object IO.IOException('Coupure simulée'))
+                }
                 if ($chrono.ElapsedMilliseconds - $dernier -ge 120) {
                     $dernier = $chrono.ElapsedMilliseconds
                     $vitesse = $recu / [Math]::Max(0.001, $chrono.Elapsed.TotalSeconds)
+                    $fait = $deja + $recu
                     if ($total -gt 0) {
-                        Set-Progression (($recu / $total) * 60) ('Téléchargement  ·  {0} sur {1}  ·  {2}/s' -f (Format-Taille $recu), (Format-Taille $total), (Format-Taille $vitesse))
+                        Set-Progression (($fait / $total) * 60) ('Téléchargement  ·  {0} sur {1}  ·  {2}/s' -f (Format-Taille $fait), (Format-Taille $total), (Format-Taille $vitesse))
                     } else {
-                        Set-Progression 30 ('Téléchargement  ·  {0}  ·  {1}/s' -f (Format-Taille $recu), (Format-Taille $vitesse))
+                        Set-Progression 30 ('Téléchargement  ·  {0}  ·  {1}/s' -f (Format-Taille $fait), (Format-Taille $vitesse))
                     }
                 }
             }
         } finally {
             $sortie.Close(); $entree.Close(); $resp.Close()
         }
-        Write-Journal ('Téléchargé : {0}' -f (Format-Taille $recu))
+        if ($total -gt 0 -and ($deja + $recu) -lt $total) {
+            throw (New-Object IO.IOException("Téléchargement incomplet ($(Format-Taille ($deja + $recu)) sur $(Format-Taille $total))"))
+        }
+        Write-Journal ('Téléchargé : {0}' -f (Format-Taille ($deja + $recu)))
         return
     }
-    throw "Impossible de récupérer le fichier depuis Google Drive après plusieurs tentatives."
+    throw (New-Object Exception('Impossible de récupérer le fichier depuis Google Drive après plusieurs tentatives.'))
 }
 
 # ---------------------------------------------------------------- Extraction
@@ -856,14 +909,30 @@ function Install-Pack($Pack, [string]$FiveM, [bool]$Propre = $false) {
     }
     $temp = Join-Path $env:TEMP ('PackGFX_' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($temp) | Out-Null
+    # Dossier persistant : un téléchargement interrompu reprend à la prochaine installation
+    [IO.Directory]::CreateDirectory($Script:DossierTelechargements) | Out-Null
+    $archive = Join-Path $Script:DossierTelechargements ((Get-DriveId ([string]$Pack.lien)) + '.zip')
     try {
-        Write-Journal "Téléchargement de « $($Pack.nom) » depuis Google Drive…"
-        $archive = Join-Path $temp 'pack.bin'
+        if ([IO.File]::Exists("$archive.part")) {
+            Write-Journal "Téléchargement de « $($Pack.nom) » : reprise d'un téléchargement interrompu…"
+        } else {
+            Write-Journal "Téléchargement de « $($Pack.nom) » depuis Google Drive…"
+        }
         Receive-FichierDrive $Pack.lien $archive
         Install-PackDepuisArchive $Pack $archive $FiveM $temp $Propre
+        # Installé : l'archive téléchargée ne sert plus, on libère la place
+        Get-ChildItem -LiteralPath $Script:DossierTelechargements -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     } finally {
         try { [IO.Directory]::Delete($temp, $true) } catch { }
+        if ([IO.File]::Exists($archive)) { try { [IO.File]::Delete($archive) } catch { } }
     }
+}
+
+function Clear-TelechargementsAnciens {
+    # Téléchargements interrompus abandonnés depuis plus de 7 jours : on libère la place
+    if (-not (Test-Path -LiteralPath $Script:DossierTelechargements)) { return }
+    Get-ChildItem -LiteralPath $Script:DossierTelechargements -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function Install-PackDepuisArchive($Pack, [string]$Archive, [string]$FiveM, [string]$Temp, [bool]$Propre) {
@@ -1033,6 +1102,92 @@ function Install-QuantV([string]$Zip, [string]$FiveM, [hashtable]$Choix) {
         Write-Journal 'Nettoyage du cache (recommandé par QuantV)…'
         $null = Clear-CacheFiveM $FiveM
     }
+}
+
+# ---------------------------------------------------------------- Communauté : sondages (Google Forms)
+# Le sondage est un formulaire Google public à une question à choix multiple.
+# Vote : envoi direct au formulaire (anonyme). Résultats : feuille de réponses publiée en CSV.
+
+function Get-UrlFormulaire([string]$Lien, [string]$Fin) {
+    if ($Lien -notmatch '(https://docs\.google\.com/forms/d/e/[A-Za-z0-9_-]+)') {
+        throw 'Lien de formulaire Google invalide (attendu : https://docs.google.com/forms/d/e/...).'
+    }
+    return "$($Matches[1])/$Fin"
+}
+
+function Find-QuestionFormulaire($Noeud, [int]$Profondeur = 0) {
+    # Cherche dans les données du formulaire : [id, "Question", ..., ..., [[idEntree, [["Choix 1"], ["Choix 2"]...]]]]
+    if ($Profondeur -gt 12 -or $null -eq $Noeud -or -not ($Noeud -is [array])) { return $null }
+    if ($Noeud.Count -ge 5 -and $Noeud[1] -is [string] -and $Noeud[4] -is [array] -and $Noeud[4].Count -gt 0 -and
+        $Noeud[4][0] -is [array] -and $Noeud[4][0].Count -ge 2 -and $Noeud[4][0][0] -is [ValueType] -and $Noeud[4][0][1] -is [array]) {
+        $options = @($Noeud[4][0][1] | Where-Object { $_ -is [array] -and $_[0] -is [string] -and $_[0] } | ForEach-Object { [string]$_[0] })
+        if ($options.Count -gt 0) {
+            return [pscustomobject]@{ Question = [string]$Noeud[1]; Entree = 'entry.' + [string]$Noeud[4][0][0]; Options = $options }
+        }
+    }
+    foreach ($enfant in $Noeud) {
+        $r = Find-QuestionFormulaire $enfant ($Profondeur + 1)
+        if ($r) { return $r }
+    }
+    return $null
+}
+
+function Read-FormulaireGoogle([string]$Lien) {
+    # Lit un formulaire Google public (lien long ou forms.gle) : question, choix et identifiant du champ
+    $req = [Net.HttpWebRequest]::Create($Lien)
+    $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    $req.Timeout = 10000
+    $resp = $req.GetResponse()
+    try {
+        $final = $resp.ResponseUri.AbsoluteUri
+        $html = (New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd()
+    } finally { $resp.Close() }
+    if ($final -match 'accounts\.google\.com') { throw 'Ce formulaire demande une connexion Google. Dans ses paramètres, désactivez « Limiter à une réponse » et la collecte des adresses e-mail.' }
+    $m = [regex]::Match($html, 'FB_PUBLIC_LOAD_DATA_\s*=\s*(.*?);\s*</script>', 'Singleline')
+    if (-not $m.Success) { throw 'Impossible de lire ce formulaire. Vérifiez que c''est bien le lien de partage du formulaire (bouton « Envoyer »).' }
+    $donnees = $m.Groups[1].Value | ConvertFrom-Json
+    $q = Find-QuestionFormulaire $donnees
+    if (-not $q) { throw 'Aucune question à choix multiple trouvée dans ce formulaire.' }
+    $q | Add-Member -NotePropertyName Formulaire -NotePropertyValue ((Get-UrlFormulaire $final 'viewform'))
+    return $q
+}
+
+function Send-VoteSondage($Sondage, [string]$Choix) {
+    $url = Get-UrlFormulaire ([string]$Sondage.formulaire) 'formResponse'
+    $corps = [Text.Encoding]::UTF8.GetBytes(([string]$Sondage.entree) + '=' + [uri]::EscapeDataString($Choix))
+    $req = [Net.HttpWebRequest]::Create($url)
+    $req.Method = 'POST'
+    $req.ContentType = 'application/x-www-form-urlencoded'
+    $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    $req.Timeout = 10000
+    $req.ContentLength = $corps.Length
+    $flux = $req.GetRequestStream(); $flux.Write($corps, 0, $corps.Length); $flux.Close()
+    try {
+        $resp = $req.GetResponse()
+        $final = $resp.ResponseUri.AbsoluteUri
+        $resp.Close()
+    } catch [Net.WebException] {
+        throw "Le vote n'a pas pu être envoyé. Vérifiez votre connexion Internet et réessayez."
+    }
+    if ($final -match 'accounts\.google\.com') { throw 'Le formulaire du sondage demande une connexion Google : prévenez l''équipe 7734.' }
+}
+
+function Get-ResultatsSondage($Sondage) {
+    # Compte les votes depuis la feuille de réponses publiée en CSV (Fichier > Partager > Publier sur le Web)
+    if (-not $Sondage.resultats_csv) { return $null }
+    $url = [string]$Sondage.resultats_csv
+    $sep = if ($url.Contains('?')) { '&' } else { '?' }
+    $lignes = @(Get-TexteWeb ($url + $sep + 't=' + [DateTime]::UtcNow.Ticks) 6000 | ConvertFrom-Csv)
+    $compte = [ordered]@{}
+    foreach ($o in @($Sondage.options)) { $compte[[string]$o] = 0 }
+    foreach ($l in $lignes) {
+        foreach ($prop in $l.PSObject.Properties) {
+            $v = ([string]$prop.Value).Trim()
+            if ($compte.Contains($v)) { $compte[$v]++; break }
+        }
+    }
+    $total = 0; foreach ($k in $compte.Keys) { $total += $compte[$k] }
+    return [pscustomobject]@{ Compte = $compte; Total = $total }
 }
 
 # ---------------------------------------------------------------- Paramètres graphiques
@@ -1293,7 +1448,7 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="b" CornerRadius="8" Padding="10,7" Margin="0,1" Background="Transparent">
+            <Border x:Name="b" CornerRadius="8" Padding="10,5" Margin="0,1" Background="Transparent">
               <ContentPresenter/>
             </Border>
             <ControlTemplate.Triggers>
@@ -1336,6 +1491,36 @@ $Script:Xaml = @'
                 </Thumb>
               </Track.Thumb>
             </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Choix" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" CornerRadius="10" Padding="16,12" Margin="0,0,0,8" Background="#3A3A3C" BorderBrush="Transparent" BorderThickness="2">
+              <Grid>
+                <ContentPresenter VerticalAlignment="Center"/>
+                <Ellipse x:Name="rond" Width="18" Height="18" HorizontalAlignment="Right" Stroke="#636366" StrokeThickness="2"/>
+                <Ellipse x:Name="point" Width="8" Height="8" HorizontalAlignment="Right" Margin="0,0,5,0" Fill="White" Visibility="Collapsed"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter TargetName="rond" Property="Fill" Value="{StaticResource Accent}"/>
+                <Setter TargetName="rond" Property="Stroke" Value="{StaticResource Accent}"/>
+                <Setter TargetName="point" Property="Visibility" Value="Visible"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
@@ -1410,16 +1595,19 @@ $Script:Xaml = @'
                   <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="24" VerticalAlignment="Center"/>
                     <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                    <Border CornerRadius="8" Background="White" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="{Binding Badge}">
+                      <TextBlock Text="Nouveau" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                    </Border>
                   </StackPanel>
                 </DataTemplate>
               </ListBox.ItemTemplate>
             </ListBox>
           </StackPanel>
 
-          <TextBlock DockPanel.Dock="Top" Text="Packs" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,22,0,6"/>
+          <TextBlock DockPanel.Dock="Top" Text="Packs" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,16,0,4"/>
 
           <ListBox x:Name="ListePacks" Background="Transparent" BorderThickness="0" Margin="0,0,0,12"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Hidden">
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <StackPanel>
@@ -1476,6 +1664,30 @@ $Script:Xaml = @'
                 <Button x:Name="BtnInstaller" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" VerticalAlignment="Center"/>
               </Grid>
               <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="21"/>
+
+              <!-- Comparateur avant / après : glisser pour comparer -->
+              <StackPanel x:Name="ZoneComparateur" Visibility="Collapsed">
+                <TextBlock Text="AVANT / APRÈS" Style="{StaticResource Rubrique}"/>
+                <Grid x:Name="Comparateur" Height="300" Cursor="SizeWE" Background="#2C2C2E">
+                  <Border x:Name="CompAvant"/>
+                  <Border x:Name="CompApres"/>
+                  <Rectangle x:Name="CompTrait" Width="2" Fill="White" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                  <Border x:Name="CompPoignee" Width="38" Height="38" CornerRadius="19" Background="White" HorizontalAlignment="Left"
+                          VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.4"/></Border.Effect>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <TextBlock Text="&#xE76B;" FontFamily="{StaticResource Icones}" FontSize="11" Foreground="#1C1C1E"/>
+                      <TextBlock Text="&#xE76C;" FontFamily="{StaticResource Icones}" FontSize="11" Foreground="#1C1C1E"/>
+                    </StackPanel>
+                  </Border>
+                  <Border CornerRadius="6" Background="#99000000" Padding="9,3" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12" IsHitTestVisible="False">
+                    <TextBlock Text="AVANT" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                  </Border>
+                  <Border CornerRadius="6" Background="#99000000" Padding="9,3" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" IsHitTestVisible="False">
+                    <TextBlock Text="APRÈS" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                  </Border>
+                </Grid>
+              </StackPanel>
 
               <Border CornerRadius="12" Background="{StaticResource Carte}" Margin="0,22,0,0">
                 <StackPanel>
@@ -1634,6 +1846,43 @@ $Script:Xaml = @'
                   <Button x:Name="BtnRestaurerReglages" Grid.Column="1" Style="{StaticResource Lien}" Content="Restaurer"/>
                 </Grid>
               </Border>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Page : communauté (actus, sondage, Discord) -->
+          <ScrollViewer x:Name="PageCommu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Communauté" Style="{StaticResource TitrePage}"/>
+                  <TextBlock Text="Les nouveautés 7734 et ton avis sur les prochains packs." Style="{StaticResource SousTitrePage}"/>
+                </StackPanel>
+                <Button x:Name="BtnDiscord" Grid.Column="1" Style="{StaticResource Pilule}" Background="#5865F2" Content="Rejoindre le Discord"
+                        VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"/>
+              </Grid>
+
+              <StackPanel x:Name="ZoneSondage" Visibility="Collapsed">
+                <TextBlock Text="SONDAGE" Style="{StaticResource Rubrique}"/>
+                <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,18,20,16">
+                  <StackPanel>
+                    <TextBlock x:Name="TxtSondageQuestion" FontSize="19" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="TxtSondageSous" FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,4,0,16" TextWrapping="Wrap"/>
+                    <StackPanel x:Name="ListeChoix"/>
+                    <Grid Margin="0,6,0,0">
+                      <TextBlock x:Name="TxtSondageInfo" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,140,0"/>
+                      <Button x:Name="BtnVoter" Style="{StaticResource Pilule}" Content="Voter" MinWidth="120" HorizontalAlignment="Right" IsEnabled="False"/>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+
+              <TextBlock Text="ACTUALITÉS" Style="{StaticResource Rubrique}"/>
+              <StackPanel x:Name="ListeActus"/>
+              <TextBlock x:Name="TxtAucuneActu" Text="Aucune actualité pour le moment." FontSize="13" Foreground="{StaticResource Texte2}" Margin="6,0,0,0"/>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -1820,7 +2069,7 @@ function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false,
 
 function Show-Page([string]$Nom) {
     $C = $Script:C
-    foreach ($p in 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes') {
+    foreach ($p in 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
         $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
     }
     $C[$Nom].ScrollToTop()
@@ -1828,6 +2077,7 @@ function Show-Page([string]$Nom) {
         'PageReglages'    { Update-PageReglages }
         'PageCache'       { Update-PageCache }
         'PageSauvegardes' { Update-PageSauvegardes }
+        'PageCommu'       { Update-PageCommu }
     }
 }
 
@@ -1940,6 +2190,7 @@ function Show-Pack([int]$Index) {
     $chemin = $null
     if ($p.image) { $chemin = Get-ImageApercu ([string]$p.image) }
     if (-not (Set-Hero $chemin)) { $null = Set-Hero $Script:FichierLogo }
+    Show-Comparateur $p
     Update-Installe
 }
 
@@ -2291,6 +2542,191 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
     }
 }
 
+# ---- Comparateur avant / après
+
+function Set-Comparateur([double]$Ratio) {
+    $C = $Script:C
+    $g = $C.Comparateur
+    $w = $g.ActualWidth; $h = $g.ActualHeight
+    $Script:RatioComp = [Math]::Max(0.0, [Math]::Min(1.0, $Ratio))
+    if ($w -le 0) { return }
+    $x = $w * $Script:RatioComp
+    # L'image "après" n'est visible qu'à droite du trait
+    $C.CompApres.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect($x, 0, [Math]::Max(0, $w - $x), $h)))
+    $C.CompTrait.Margin = New-Object Windows.Thickness(($x - 1), 0, 0, 0)
+    $C.CompPoignee.Margin = New-Object Windows.Thickness(($x - 19), 0, 0, 0)
+}
+
+function Show-Comparateur($Pack) {
+    $C = $Script:C
+    $avant = $null; $apres = $null
+    if ($Pack.avant) { $avant = Get-ImageApercu ([string]$Pack.avant) }
+    if ($Pack.apres) { $apres = Get-ImageApercu ([string]$Pack.apres) }
+    $bAvant = if ($avant) { New-ImageBrush $avant 1400 } else { $null }
+    $bApres = if ($apres) { New-ImageBrush $apres 1400 } else { $null }
+    if ($bAvant -and $bApres) {
+        $C.CompAvant.Background = $bAvant
+        $C.CompApres.Background = $bApres
+        $C.ZoneComparateur.Visibility = 'Visible'
+        Set-Comparateur 0.5
+    } else {
+        $C.ZoneComparateur.Visibility = 'Collapsed'
+    }
+}
+
+# ---- Communauté : actualités, sondage, Discord
+
+function Get-ActusVues {
+    $p = Get-Parametres
+    if ($p -and $p.actus_vues) { return @(([string]$p.actus_vues) -split ',') }
+    return @()
+}
+
+function Get-MonVote($Sondage) {
+    $p = Get-Parametres
+    if ($p -and $Sondage -and $Sondage.id) {
+        $prop = $p.PSObject.Properties["vote_$($Sondage.id)"]
+        if ($prop) { return [string]$prop.Value }
+    }
+    return $null
+}
+
+function Test-SondageActif {
+    $s = $Script:Config.sondage
+    return [bool]($s -and $s.id -and $s.question -and @($s.options).Count -gt 0 -and $s.formulaire -and $s.entree)
+}
+
+function Update-BadgeCommu {
+    # "Nouveau" dans le menu : actualité pas encore lue ou sondage pas encore voté
+    $vues = Get-ActusVues
+    $nouveau = @($Script:Config.actus | Where-Object { $_ -and $_.id -and ($vues -notcontains [string]$_.id) }).Count -gt 0
+    if (-not $nouveau -and (Test-SondageActif) -and -not (Get-MonVote $Script:Config.sondage)) { $nouveau = $true }
+    $o = $Script:Outils | Where-Object { $_.Page -eq 'PageCommu' }
+    if ($o) {
+        $o.Badge = if ($nouveau) { [Windows.Visibility]::Visible } else { [Windows.Visibility]::Collapsed }
+        $Script:C.ListeOutils.Items.Refresh()
+    }
+}
+
+function New-CarteActu($Actu, [bool]$Nouvelle) {
+    $carte = New-Object Windows.Controls.Border
+    $carte.CornerRadius = 12
+    $carte.Padding = New-Object Windows.Thickness(18, 14, 18, 14)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 10)
+    $carte.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E'))
+    $sp = New-Object Windows.Controls.StackPanel
+    $haut = New-Object Windows.Controls.StackPanel; $haut.Orientation = 'Horizontal'
+    if ($Actu.date) { $null = $haut.Children.Add((New-Texte ([string]$Actu.date) 11 'SemiBold' '#98989F')) }
+    if ($Nouvelle) {
+        $pill = New-Object Windows.Controls.Border
+        $pill.CornerRadius = 8; $pill.Padding = New-Object Windows.Thickness(7, 1, 7, 1); $pill.Margin = New-Object Windows.Thickness(8, 0, 0, 0)
+        $pill.Background = $Script:BrosseAccent
+        $pill.Child = New-Texte 'NOUVEAU' 10 'Bold' '#FFFFFF'
+        $null = $haut.Children.Add($pill)
+    }
+    $null = $sp.Children.Add($haut)
+    $titre = New-Texte ([string]$Actu.titre) 16 'Bold'
+    $titre.TextWrapping = 'Wrap'; $titre.Margin = New-Object Windows.Thickness(0, 6, 0, 0)
+    $null = $sp.Children.Add($titre)
+    if ($Actu.texte) {
+        $t = New-Texte ([string]$Actu.texte) 13 'Normal' '#98989F'
+        $t.TextWrapping = 'Wrap'; $t.TextTrimming = 'None'; $t.LineHeight = 19; $t.Margin = New-Object Windows.Thickness(0, 4, 0, 0)
+        $null = $sp.Children.Add($t)
+    }
+    if ($Actu.lien) {
+        $b = New-Object Windows.Controls.Button
+        $b.Style = $Script:Fenetre.FindResource('Lien')
+        $b.Content = 'En savoir plus'
+        $b.Tag = [string]$Actu.lien
+        $b.HorizontalAlignment = 'Left'
+        $b.Margin = New-Object Windows.Thickness(-6, 6, 0, 0)
+        $b.Add_Click({ param($s, $e) try { Start-Process ([string]$s.Tag) } catch { } })
+        $null = $sp.Children.Add($b)
+    }
+    $carte.Child = $sp
+    return $carte
+}
+
+function Show-ResultatsSondage($Sondage, [string]$MonVote) {
+    $C = $Script:C
+    $C.ListeChoix.Children.Clear()
+    $C.BtnVoter.Visibility = 'Collapsed'
+    $r = $null
+    try { $r = Get-ResultatsSondage $Sondage } catch { }
+    if ($r -and $r.Total -gt 0) {
+        $C.TxtSondageSous.Text = "Merci pour ton vote ! Résultats en direct  ·  $($r.Total) vote$(if ($r.Total -gt 1) { 's' })"
+        foreach ($o in @($Sondage.options)) {
+            $n = [int]$r.Compte[[string]$o]
+            $pct = [int][Math]::Round(100.0 * $n / $r.Total)
+            $ligne = New-Object Windows.Controls.StackPanel
+            $ligne.Margin = New-Object Windows.Thickness(0, 0, 0, 12)
+            $g = New-Object Windows.Controls.Grid
+            $nom = New-Texte ([string]$o + $(if ([string]$o -eq $MonVote) { '   ·  ton vote' } else { '' })) 14 'SemiBold'
+            $val = New-Texte "$pct %" 14 'SemiBold' '#98989F'; $val.HorizontalAlignment = 'Right'
+            $null = $g.Children.Add($nom); $null = $g.Children.Add($val)
+            $null = $ligne.Children.Add($g)
+            # Barre de progression arrondie (largeur proportionnelle au nombre de votes)
+            $barre = New-Object Windows.Controls.Grid
+            $barre.Height = 8; $barre.Margin = New-Object Windows.Thickness(0, 6, 0, 0)
+            $c1 = New-Object Windows.Controls.ColumnDefinition; $c1.Width = New-Object Windows.GridLength([Math]::Max(0.001, $n), 'Star')
+            $c2 = New-Object Windows.Controls.ColumnDefinition; $c2.Width = New-Object Windows.GridLength([Math]::Max(0.001, $r.Total - $n), 'Star')
+            $barre.ColumnDefinitions.Add($c1); $barre.ColumnDefinitions.Add($c2)
+            $fond = New-Object Windows.Controls.Border; $fond.CornerRadius = 4
+            $fond.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+            [Windows.Controls.Grid]::SetColumnSpan($fond, 2)
+            $plein = New-Object Windows.Controls.Border; $plein.CornerRadius = 4
+            $plein.Background = if ([string]$o -eq $MonVote) { $Script:BrosseAccent } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#8E8E93')) }
+            $null = $barre.Children.Add($fond); if ($n -gt 0) { $null = $barre.Children.Add($plein) }
+            $null = $ligne.Children.Add($barre)
+            $null = $C.ListeChoix.Children.Add($ligne)
+        }
+        $C.TxtSondageInfo.Text = ''
+    } else {
+        $C.TxtSondageSous.Text = "Merci, ton vote pour « $MonVote » est bien enregistré !"
+        $C.TxtSondageInfo.Text = 'Les résultats seront annoncés sur le Discord.'
+    }
+}
+
+function Update-PageCommu {
+    $C = $Script:C
+    $cfg = $Script:Config
+    $C.BtnDiscord.Visibility = if ($cfg.discord) { 'Visible' } else { 'Collapsed' }
+
+    # Sondage
+    if (Test-SondageActif) {
+        $s = $cfg.sondage
+        $C.ZoneSondage.Visibility = 'Visible'
+        $C.TxtSondageQuestion.Text = [string]$s.question
+        $monVote = Get-MonVote $s
+        if ($monVote) {
+            Show-ResultatsSondage $s $monVote
+        } else {
+            $C.TxtSondageSous.Text = 'Le vote est anonyme, une seule fois par personne.'
+            $C.TxtSondageInfo.Text = ''
+            $C.ListeChoix.Children.Clear()
+            $style = $Script:Fenetre.FindResource('Choix')
+            foreach ($o in @($s.options)) {
+                $rb = New-Object Windows.Controls.RadioButton
+                $rb.Style = $style; $rb.GroupName = 'sondage'; $rb.Content = [string]$o; $rb.Tag = [string]$o
+                $rb.Add_Checked({ $Script:C.BtnVoter.IsEnabled = $true })
+                $null = $C.ListeChoix.Children.Add($rb)
+            }
+            $C.BtnVoter.Visibility = 'Visible'; $C.BtnVoter.IsEnabled = $false; $C.BtnVoter.Content = 'Voter'
+        }
+    } else {
+        $C.ZoneSondage.Visibility = 'Collapsed'
+    }
+
+    # Actualités (les plus récentes en premier, dans l'ordre de packs.json)
+    $C.ListeActus.Children.Clear()
+    $actus = @($cfg.actus | Where-Object { $_ -and $_.titre })
+    $vues = Get-ActusVues
+    foreach ($a in $actus) { $null = $C.ListeActus.Children.Add((New-CarteActu $a ($vues -notcontains [string]$a.id))) }
+    $C.TxtAucuneActu.Visibility = if ($actus.Count -eq 0) { 'Visible' } else { 'Collapsed' }
+    if ($actus.Count -gt 0) { try { Set-Parametre 'actus_vues' ((@($actus | ForEach-Object { [string]$_.id }) + $vues | Select-Object -Unique) -join ',') } catch { } }
+    Update-BadgeCommu
+}
+
 # ---- Installation d'un pack (bouton, ou pop-up de mise à jour au lancement)
 
 function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
@@ -2405,6 +2841,8 @@ $Script:EtapesTuto = @(
        Texte = 'Réglez vos graphismes avec des préréglages (Performance à Ultra), et videz le cache si vous voyez des bugs de textures.' },
     @{ Cible = 'outil3'; Titre = 'Un souci ? Revenez en arrière'
        Texte = 'Chaque installation et chaque réglage est sauvegardé. Ici, annulez la dernière modification ou revenez à votre installation d''avant.' },
+    @{ Cible = 'outil4'; Titre = 'La communauté'
+       Texte = 'Les actus 7734, le Discord, et les sondages pour choisir nos prochains packs. Un badge « Nouveau » s''affiche quand il y a du neuf.' },
     @{ Cible = $null; Logo = $true; Titre = 'C''est parti !'
        Texte = 'Choisissez votre pack et cliquez sur Installer. Vous pourrez revoir ce tutoriel à tout moment avec le bouton « ? » en haut à gauche.' }
 )
@@ -2419,6 +2857,7 @@ function Get-ElementsCible([string]$Cible) {
         'outil0'    { return @(& $outil 0) }
         'outil12'   { return @((& $outil 1), (& $outil 2)) }
         'outil3'    { return @(& $outil 3) }
+        'outil4'    { return @(& $outil 4) }
     }
     return @()
 }
@@ -2513,6 +2952,7 @@ function Show-EtapeTuto([int]$Index) {
 
 function Start-Interface {
     $config = Get-Config
+    $Script:Config = $config
     $Script:Packs = @($config.packs)
     $Script:Depot = [string]$config.depot_github
     $Script:IndexPack = -1
@@ -2554,6 +2994,9 @@ function Start-Interface {
             'ZoneProgression', 'Barre', 'TxtStatut', 'BtnDetails', 'ZoneLog', 'TxtLog',
             'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'ZoneQuantV', 'ListeOptionsQuantV', 'TxtNoteImport',
+            'ZoneComparateur', 'Comparateur', 'CompAvant', 'CompApres', 'CompTrait', 'CompPoignee',
+            'PageCommu', 'BtnDiscord', 'ZoneSondage', 'TxtSondageQuestion', 'TxtSondageSous', 'ListeChoix', 'TxtSondageInfo',
+            'BtnVoter', 'ListeActus', 'TxtAucuneActu',
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
             'TutoTexte', 'TutoPoints', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
@@ -2564,6 +3007,46 @@ function Start-Interface {
 
     # Logo et icône
     # Bannière : coins arrondis (le fond flou déborde volontairement, on le découpe)
+    # Comparateur avant / après : clic et glisser (ne déplace pas la fenêtre)
+    $C.Comparateur.Add_MouseLeftButtonDown({
+        param($s, $e)
+        $g = $Script:C.Comparateur
+        $null = $g.CaptureMouse()
+        Set-Comparateur ($e.GetPosition($g).X / [Math]::Max(1, $g.ActualWidth))
+        $e.Handled = $true
+    })
+    $C.Comparateur.Add_MouseMove({
+        param($s, $e)
+        $g = $Script:C.Comparateur
+        if ($g.IsMouseCaptured) { Set-Comparateur ($e.GetPosition($g).X / [Math]::Max(1, $g.ActualWidth)) }
+    })
+    $C.Comparateur.Add_MouseLeftButtonUp({ $Script:C.Comparateur.ReleaseMouseCapture() })
+    $C.Comparateur.Add_SizeChanged({
+        $g = $Script:C.Comparateur
+        $g.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $g.ActualWidth, $g.ActualHeight)), 14, 14)
+        Set-Comparateur $Script:RatioComp
+    })
+    $Script:RatioComp = 0.5
+
+    # Communauté
+    $C.BtnDiscord.Add_Click({ if ($Script:Config.discord) { try { Start-Process ([string]$Script:Config.discord) } catch { } } })
+    $C.BtnVoter.Add_Click({
+        $choix = @($Script:C.ListeChoix.Children | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })[0]
+        if (-not $choix) { return }
+        $Script:C.BtnVoter.IsEnabled = $false
+        $Script:C.BtnVoter.Content = 'Envoi…'
+        Invoke-Rafraichir
+        try {
+            Send-VoteSondage $Script:Config.sondage $choix
+            Set-Parametre "vote_$($Script:Config.sondage.id)" $choix
+            Update-PageCommu
+        } catch {
+            $Script:C.BtnVoter.Content = 'Voter'
+            $Script:C.BtnVoter.IsEnabled = $true
+            $null = Show-Alerte 'Vote non envoyé' $_.Exception.Message
+        }
+    })
+
     $C.HeroGrille.Add_SizeChanged({
         $g = $Script:C.HeroGrille
         $g.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $g.ActualWidth, $g.ActualHeight)), 16, 16)
@@ -2595,14 +3078,16 @@ function Start-Interface {
     })
     $C.ListePacks.ItemsSource = $Script:ElementsPacks
     $Script:Outils = @(
-        [pscustomobject]@{ Nom = 'QuantV update'; Icone = [string][char]0xE898; Page = 'PageImport' },
-        [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages' },
-        [pscustomobject]@{ Nom = 'Nettoyage du cache';      Icone = [string][char]0xE74D; Page = 'PageCache' },
-        [pscustomobject]@{ Nom = 'Sauvegardes';             Icone = [string][char]0xE81C; Page = 'PageSauvegardes' }
+        [pscustomobject]@{ Nom = 'QuantV update';           Icone = [string][char]0xE898; Page = 'PageImport';      Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages';    Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Nettoyage du cache';      Icone = [string][char]0xE74D; Page = 'PageCache';       Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Sauvegardes';             Icone = [string][char]0xE81C; Page = 'PageSauvegardes'; Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Communauté';              Icone = [string][char]0xE716; Page = 'PageCommu';       Badge = [Windows.Visibility]::Collapsed }
     )
     $C.ListeOutils.ItemsSource = $Script:Outils
 
     $Script:CheminFiveM = Find-CheminFiveM
+    try { Clear-TelechargementsAnciens } catch { }
     $Script:EstAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     Initialize-PageReglages
     Reset-PageImport
@@ -2770,6 +3255,7 @@ function Start-Interface {
     } else { Select-Outil 'PageImport' }
     Update-Installe
     Update-EtatsPacks
+    Update-BadgeCommu
 
     # Une fois la fenêtre dessinée : vérification des mises à jour, puis tutoriel au premier lancement
     $param = Get-Parametres

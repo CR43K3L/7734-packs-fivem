@@ -22,7 +22,7 @@ foreach ($p in $config.packs) {
 
 # Scripts en UTF-8 avec BOM pour que Windows PowerShell lise les accents
 $utf8Bom = New-Object Text.UTF8Encoding $true
-foreach ($s in 'Installateur.ps1', 'source\Setup.ps1') {
+foreach ($s in 'Installateur.ps1', 'source\Setup.ps1', 'Studio.ps1') {
     $chemin = Join-Path $PSScriptRoot $s
     [IO.File]::WriteAllText($chemin, [IO.File]::ReadAllText($chemin, [Text.Encoding]::UTF8), $utf8Bom)
 }
