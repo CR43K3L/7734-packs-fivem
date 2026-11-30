@@ -8,6 +8,7 @@ param(
     [int]$CapturePack = -1,
     [int]$CaptureTuto = -1,
     [string]$CaptureFichier,
+    [switch]$CaptureProgression,
     [switch]$CaptureAlerte
 )
 
@@ -83,12 +84,22 @@ function Write-Journal([string]$Message) {
     }
 }
 
-function Set-Progression([double]$Pourcent, [string]$Texte) {
+function Set-Progression([double]$Pourcent, [string]$Texte, [string]$Eta = '') {
     if ($Script:UI) {
         $Script:UI.Barre.Value = [Math]::Max(0, [Math]::Min(100, $Pourcent))
         if ($Texte) { $Script:UI.Statut.Text = $Texte }
+        if ($Script:UI.Eta) { $Script:UI.Eta.Text = $Eta }
         Invoke-Rafraichir
     }
+}
+
+function Format-Duree([double]$Secondes) {
+    # Temps restant lisible : « Environ 3 min restantes »
+    if ($Secondes -lt 0 -or [double]::IsInfinity($Secondes) -or [double]::IsNaN($Secondes)) { return '' }
+    if ($Secondes -lt 45) { return 'Moins d''une minute restante' }
+    if ($Secondes -lt 3600) { return 'Environ {0} min restantes' -f [Math]::Max(1, [Math]::Round($Secondes / 60)) }
+    $h = [Math]::Floor($Secondes / 3600); $m = [Math]::Round(($Secondes % 3600) / 60)
+    return 'Environ {0} h {1:00} restantes' -f $h, $m
 }
 
 function Format-Taille([double]$Octets) {
@@ -480,7 +491,7 @@ function Receive-MorceauDrive([string]$Id, [string]$Partiel) {
         $entree = $resp.GetResponseStream()
         $sortie = New-Object IO.FileStream($Partiel, $mode, [IO.FileAccess]::Write)
         $tampon = New-Object byte[] 262144
-        $recu = 0L
+        $recu = 0L; $recuPrecedent = 0L; $vitesseLissee = 0.0
         $chrono = [Diagnostics.Stopwatch]::StartNew()
         $dernier = 0L
         try {
@@ -493,11 +504,16 @@ function Receive-MorceauDrive([string]$Id, [string]$Partiel) {
                     throw (New-Object IO.IOException('Coupure simulée'))
                 }
                 if ($chrono.ElapsedMilliseconds - $dernier -ge 120) {
+                    $dt = ($chrono.ElapsedMilliseconds - $dernier) / 1000.0
                     $dernier = $chrono.ElapsedMilliseconds
-                    $vitesse = $recu / [Math]::Max(0.001, $chrono.Elapsed.TotalSeconds)
+                    $instant = ($recu - $recuPrecedent) / [Math]::Max(0.001, $dt); $recuPrecedent = $recu
+                    # Vitesse lissée : le temps restant ne saute pas d'une valeur à l'autre
+                    $vitesseLissee = if ($vitesseLissee -le 0) { $instant } else { 0.15 * $instant + 0.85 * $vitesseLissee }
+                    $vitesse = $vitesseLissee
                     $fait = $deja + $recu
                     if ($total -gt 0) {
-                        Set-Progression (($fait / $total) * 60) ('Téléchargement  ·  {0} sur {1}  ·  {2}/s' -f (Format-Taille $fait), (Format-Taille $total), (Format-Taille $vitesse))
+                        $eta = if ($chrono.Elapsed.TotalSeconds -ge 3 -and $vitesse -gt 0) { Format-Duree (($total - $fait) / $vitesse) } else { 'Calcul du temps restant…' }
+                        Set-Progression (($fait / $total) * 60) ('Téléchargement  ·  {0} sur {1}  ·  {2}/s' -f (Format-Taille $fait), (Format-Taille $total), (Format-Taille $vitesse)) $eta
                     } else {
                         Set-Progression 30 ('Téléchargement  ·  {0}  ·  {1}/s' -f (Format-Taille $fait), (Format-Taille $vitesse))
                     }
@@ -782,7 +798,10 @@ function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$Depu
             $null = $dejaEcrits.Add($cle)
             if ($chrono.ElapsedMilliseconds - $dernier -ge 100 -or $i -eq $nb) {
                 $dernier = $chrono.ElapsedMilliseconds
-                Set-Progression ($Debut + ($i / [Math]::Max(1, $nb)) * (100 - $Debut)) ("Installation  ·  $i sur $nb fichiers")
+                # Temps restant estimé d'après le rythme de copie depuis le début de l'installation
+                $fraction = $i / [Math]::Max(1, $nb)
+                $eta = if ($chrono.Elapsed.TotalSeconds -ge 2 -and $fraction -gt 0) { Format-Duree ($chrono.Elapsed.TotalSeconds * (1 - $fraction) / $fraction) } else { '' }
+                Set-Progression ($Debut + $fraction * (100 - $Debut)) ("Installation  ·  $i sur $nb fichiers") $eta
             }
         }
     } catch {
@@ -1317,12 +1336,32 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}">
+            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.88"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="b" Property="Opacity" Value="0.8"/>
+                <!-- Petit enfoncement du bouton au clic -->
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="b" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.95" Duration="0:0:0.08"/>
+                      <DoubleAnimation Storyboard.TargetName="b" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.95" Duration="0:0:0.08"/>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="b" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.18"/>
+                      <DoubleAnimation Storyboard.TargetName="b" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.18"/>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -1496,6 +1535,26 @@ $Script:Xaml = @'
       </Setter>
     </Style>
 
+    <Style x:Key="Rond" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Width="40" Height="40" CornerRadius="20" Background="#8C000000">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#CC000000"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="Choix" TargetType="RadioButton">
       <Setter Property="Foreground" Value="#F5F5F7"/>
       <Setter Property="FontSize" Value="14"/>
@@ -1579,13 +1638,27 @@ $Script:Xaml = @'
             </StackPanel>
           </StackPanel>
 
-          <Border DockPanel.Dock="Bottom" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11">
-            <StackPanel>
-              <TextBlock Text="ACTUELLEMENT INSTALLÉ" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
-              <TextBlock x:Name="TxtInstalle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-              <TextBlock x:Name="TxtInstalleDate" FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,1,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-          </Border>
+          <Grid DockPanel.Dock="Bottom">
+            <Border x:Name="CarteInstalle" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11">
+              <StackPanel>
+                <TextBlock Text="ACTUELLEMENT INSTALLÉ" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+                <TextBlock x:Name="TxtInstalle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="TxtInstalleDate" FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,1,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <!-- Progression : visible depuis toutes les pages, l'appli reste navigable -->
+            <Border x:Name="CarteProgression" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11" Visibility="Collapsed"
+                    BorderBrush="{StaticResource Accent}" BorderThickness="1">
+              <StackPanel>
+                <TextBlock x:Name="TxtProgTitre" Text="INSTALLATION EN COURS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                <TextBlock x:Name="TxtProgNom" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                <ProgressBar x:Name="Barre" Height="6" Maximum="100" Margin="0,8,0,7"/>
+                <TextBlock x:Name="TxtStatut" FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="TxtEta" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,2,0,0"/>
+                <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Détails" FontSize="11" HorizontalAlignment="Left" Margin="-6,3,0,-4"/>
+              </StackPanel>
+            </Border>
+          </Grid>
 
           <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,12">
             <TextBlock Text="Outils" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,0,0,6"/>
@@ -1604,7 +1677,18 @@ $Script:Xaml = @'
             </ListBox>
           </StackPanel>
 
-          <TextBlock DockPanel.Dock="Top" Text="Packs" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,16,0,4"/>
+          <ListBox x:Name="ListeAccueil" DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Margin="0,14,0,0">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="24" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <TextBlock DockPanel.Dock="Top" Text="Packs" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,10,0,4"/>
 
           <ListBox x:Name="ListePacks" Background="Transparent" BorderThickness="0" Margin="0,0,0,12"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -1626,8 +1710,96 @@ $Script:Xaml = @'
           <RowDefinition Height="*"/>
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
+        <!-- Teinte de la couleur du pack affiché, en haut de la page -->
+        <Border x:Name="TeinteHaut" Grid.RowSpan="2" CornerRadius="0,13,13,0" IsHitTestVisible="False"/>
 
         <Grid x:Name="Pages" Margin="0,40,0,0">
+
+          <!-- Page : à la une -->
+          <ScrollViewer x:Name="PageAccueil" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <TextBlock Text="À LA UNE" FontSize="12" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+              <TextBlock x:Name="TxtAccueilTitre" Style="{StaticResource TitrePage}" Margin="0,2,0,0"/>
+
+              <Border x:Name="CarteMois" Height="300" CornerRadius="18" Margin="0,16,0,0" Background="#2C2C2E">
+                <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="8" Direction="270" Opacity="0.45"/></Border.Effect>
+                <Grid x:Name="GrilleMois">
+                  <Border x:Name="MoisFond" Margin="-80">
+                    <Border.Effect><BlurEffect Radius="60" RenderingBias="Performance"/></Border.Effect>
+                  </Border>
+                  <Rectangle>
+                    <Rectangle.Fill>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#CC000000" Offset="0"/>
+                        <GradientStop Color="#33000000" Offset="1"/>
+                      </LinearGradientBrush>
+                    </Rectangle.Fill>
+                  </Rectangle>
+                  <Grid Margin="30,26,30,26">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                      <Border CornerRadius="8" Background="{StaticResource Accent}" Padding="10,3" HorizontalAlignment="Left">
+                        <TextBlock x:Name="TxtMoisBadge" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                      </Border>
+                      <TextBlock x:Name="TxtMoisNom" FontSize="40" FontWeight="Bold" Foreground="White" Margin="0,10,0,0" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock x:Name="TxtMoisDesc" FontSize="14" Foreground="White" Opacity="0.82" TextWrapping="Wrap" LineHeight="20" Margin="0,4,0,0" MaxHeight="62"/>
+                      <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
+                        <Button x:Name="BtnMoisInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130"/>
+                        <Button x:Name="BtnMoisVoir" Style="{StaticResource Lien}" Foreground="White" Content="Voir le pack" Margin="14,0,0,0"/>
+                      </StackPanel>
+                    </StackPanel>
+                    <Border x:Name="MoisCouverture" Grid.Column="1" Width="230" Height="230" CornerRadius="16" VerticalAlignment="Center">
+                      <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.6"/></Border.Effect>
+                    </Border>
+                  </Grid>
+                </Grid>
+              </Border>
+
+              <Grid Margin="0,18,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <!-- Prochain pack : teaser flouté + compte à rebours -->
+                <Border x:Name="CarteProchain" Height="230" CornerRadius="16" Background="#2C2C2E">
+                  <Grid x:Name="GrilleProchain">
+                    <Border x:Name="ProchainFond" Margin="-60">
+                      <Border.Effect><BlurEffect Radius="40" RenderingBias="Performance"/></Border.Effect>
+                    </Border>
+                    <Rectangle Fill="#8C000000"/>
+                    <StackPanel Margin="22,20" VerticalAlignment="Center">
+                      <TextBlock Text="PROCHAIN PACK" FontSize="11" FontWeight="Bold" Foreground="White" Opacity="0.7"/>
+                      <TextBlock x:Name="TxtProchainTitre" FontSize="22" FontWeight="Bold" Foreground="White" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock x:Name="TxtProchainIndice" FontSize="13" Foreground="White" Opacity="0.78" TextWrapping="Wrap" Margin="0,2,0,0" MaxHeight="38"/>
+                      <StackPanel x:Name="Compteur" Orientation="Horizontal" Margin="0,16,0,0">
+                        <Border CornerRadius="10" Background="#33FFFFFF" Padding="0,6" Width="62" Margin="0,0,8,0">
+                          <StackPanel><TextBlock x:Name="CptJ" FontSize="24" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/><TextBlock Text="JOURS" FontSize="9" FontWeight="Bold" Foreground="White" Opacity="0.7" HorizontalAlignment="Center"/></StackPanel>
+                        </Border>
+                        <Border CornerRadius="10" Background="#33FFFFFF" Padding="0,6" Width="62" Margin="0,0,8,0">
+                          <StackPanel><TextBlock x:Name="CptH" FontSize="24" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/><TextBlock Text="HEURES" FontSize="9" FontWeight="Bold" Foreground="White" Opacity="0.7" HorizontalAlignment="Center"/></StackPanel>
+                        </Border>
+                        <Border CornerRadius="10" Background="#33FFFFFF" Padding="0,6" Width="62" Margin="0,0,8,0">
+                          <StackPanel><TextBlock x:Name="CptM" FontSize="24" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/><TextBlock Text="MIN" FontSize="9" FontWeight="Bold" Foreground="White" Opacity="0.7" HorizontalAlignment="Center"/></StackPanel>
+                        </Border>
+                        <Border CornerRadius="10" Background="#33FFFFFF" Padding="0,6" Width="62">
+                          <StackPanel><TextBlock x:Name="CptS" FontSize="24" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/><TextBlock Text="SEC" FontSize="9" FontWeight="Bold" Foreground="White" Opacity="0.7" HorizontalAlignment="Center"/></StackPanel>
+                        </Border>
+                      </StackPanel>
+                      <TextBlock x:Name="TxtProchainDate" FontSize="12" Foreground="White" Opacity="0.7" Margin="0,10,0,0"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+                <!-- Dernière actualité -->
+                <Border x:Name="CarteDerniereActu" Grid.Column="2" Height="230" CornerRadius="16" Background="{StaticResource Carte}" Padding="22,20" Cursor="Hand">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="DERNIÈRE ACTU" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                    <Button x:Name="BtnVoirCommu" DockPanel.Dock="Bottom" Style="{StaticResource Lien}" Content="Voir la communauté" HorizontalAlignment="Left" Margin="-6,0,0,-4"/>
+                    <StackPanel Margin="0,6,0,8">
+                      <TextBlock x:Name="TxtDerniereTitre" FontSize="17" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap" MaxHeight="48"/>
+                      <TextBlock x:Name="TxtDerniereTexte" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" LineHeight="19" Margin="0,6,0,0" MaxHeight="96" TextTrimming="WordEllipsis"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Border>
+              </Grid>
+            </StackPanel>
+          </ScrollViewer>
 
           <!-- Page : pack -->
           <ScrollViewer x:Name="PagePack" VerticalScrollBarVisibility="Auto">
@@ -1659,11 +1831,36 @@ $Script:Xaml = @'
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock x:Name="TxtNomPack" Style="{StaticResource TitrePage}" TextTrimming="CharacterEllipsis"/>
-                  <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                    <Border x:Name="BadgePerf" CornerRadius="7" Padding="8,2" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed">
+                      <TextBlock x:Name="TxtPerf" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                    </Border>
+                    <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="{StaticResource Texte2}" VerticalAlignment="Center"/>
+                  </StackPanel>
                 </StackPanel>
                 <Button x:Name="BtnInstaller" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" VerticalAlignment="Center"/>
               </Grid>
               <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="21"/>
+              <Border x:Name="AvertPerf" CornerRadius="10" Background="#26FF9F0A" Padding="14,9" Margin="0,12,0,0" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#FF9F0A" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="TxtAvertPerf" FontSize="12.5" Foreground="#FFD60A" TextWrapping="Wrap" Margin="10,0,0,0" VerticalAlignment="Center" MaxWidth="560"/>
+                </StackPanel>
+              </Border>
+
+              <!-- Galerie de captures en jeu -->
+              <StackPanel x:Name="ZoneGalerie" Visibility="Collapsed">
+                <TextBlock Text="GALERIE" Style="{StaticResource Rubrique}"/>
+                <Grid Height="320">
+                  <Border x:Name="GalImage" CornerRadius="14" Background="#2C2C2E"/>
+                  <Button x:Name="GalPrec" Style="{StaticResource Rond}" Content="&#xE76B;" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                  <Button x:Name="GalSuiv" Style="{StaticResource Rond}" Content="&#xE76C;" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                  <Border CornerRadius="8" Background="#99000000" Padding="9,3" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12" IsHitTestVisible="False">
+                    <TextBlock x:Name="TxtGalCompte" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                  </Border>
+                </Grid>
+                <StackPanel x:Name="GalMiniatures" Orientation="Horizontal" Margin="0,10,0,0"/>
+              </StackPanel>
 
               <!-- Comparateur avant / après : glisser pour comparer -->
               <StackPanel x:Name="ZoneComparateur" Visibility="Collapsed">
@@ -1887,15 +2084,10 @@ $Script:Xaml = @'
           </ScrollViewer>
         </Grid>
 
-        <!-- Progression globale -->
+        <!-- Détails techniques (journal), ouverts depuis la carte de progression -->
         <Border x:Name="ZoneProgression" Grid.Row="1" Margin="30,0,30,20" Visibility="Collapsed">
           <StackPanel>
-            <ProgressBar x:Name="Barre" Height="6" Maximum="100"/>
-            <Grid Margin="0,6,0,0">
-              <TextBlock x:Name="TxtStatut" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,150,0"/>
-              <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Afficher les détails" FontSize="12" HorizontalAlignment="Right"/>
-            </Grid>
-            <Border x:Name="ZoneLog" CornerRadius="10" Background="#161618" Margin="0,6,0,0" Visibility="Collapsed">
+            <Border x:Name="ZoneLog" CornerRadius="10" Background="#161618" Margin="0,6,0,0">
               <TextBox x:Name="TxtLog" Height="100" IsReadOnly="True" Background="Transparent" BorderThickness="0"
                        Foreground="#98989F" FontFamily="Cascadia Mono, Consolas" FontSize="11" Padding="10"
                        VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"/>
@@ -2069,11 +2261,15 @@ function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false,
 
 function Show-Page([string]$Nom) {
     $C = $Script:C
-    foreach ($p in 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
+    foreach ($p in 'PageAccueil', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
         $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
     }
     $C[$Nom].ScrollToTop()
+    Start-Apparition $C[$Nom]
+    # Couleur du pack sur sa page et sur « À la une », couleur 7734 ailleurs
+    if ($Nom -notin 'PagePack', 'PageAccueil') { Set-Accent $null }
     switch ($Nom) {
+        'PageAccueil'     { Update-PageAccueil }
         'PageReglages'    { Update-PageReglages }
         'PageCache'       { Update-PageCache }
         'PageSauvegardes' { Update-PageSauvegardes }
@@ -2113,8 +2309,14 @@ function Update-Installe {
     $C.TxtChemin.Text = if ($Script:CheminFiveM) { $Script:CheminFiveM } else { 'Introuvable : cliquez sur Modifier…' }
 
     $i = $Script:IndexPack
-    if ($i -ge 0 -and -not $Script:Occupe) {
+    if ($i -ge 0) {
         $p = $Script:Packs[$i]
+        if ($Script:Occupe -and $Script:PackEnCours -and $Script:PackEnCours.nom -eq $p.nom) {
+            # On revient sur le pack en cours d'installation pendant l'opération
+            $C.BtnInstaller.Content = 'Installation…'
+            $C.BtnInstaller.Background = $Script:BrosseAccent
+            return
+        }
         $etatPack = Get-EtatPack $p $couches
         $C.BtnInstaller.Content = switch ($etatPack) {
             'ajour' { 'Installé  ✓' }
@@ -2125,7 +2327,8 @@ function Update-Installe {
         if ($etatPack -eq 'ajour') {
             $C.BtnInstaller.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
         } else {
-            $C.BtnInstaller.Background = $Script:BrosseAccent
+            # Lié à la couleur d'accent : suit la transition de couleur du pack
+            $C.BtnInstaller.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'Accent')
         }
     }
 }
@@ -2190,7 +2393,10 @@ function Show-Pack([int]$Index) {
     $chemin = $null
     if ($p.image) { $chemin = Get-ImageApercu ([string]$p.image) }
     if (-not (Set-Hero $chemin)) { $null = Set-Hero $Script:FichierLogo }
+    Set-Accent (Get-CouleurPack $p)
+    Show-Performance $p
     Show-Comparateur $p
+    Show-Galerie $p
     Update-Installe
 }
 
@@ -2506,14 +2712,24 @@ function Restart-EnAdmin {
 
 function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
     $C = $Script:C
+    # Une seule opération à la fois (deux installations en même temps abîmeraient les fichiers),
+    # mais l'appli reste navigable pendant ce temps
+    if ($Script:Occupe) {
+        $null = Show-Alerte 'Une opération est en cours' "Attendez la fin de « $($Script:NomOperation) » (voir la carte en bas à gauche) avant d'en lancer une autre."
+        return
+    }
     $Script:Occupe = $true
-    $C.Cote.IsHitTestVisible = $false
-    $C.Pages.IsHitTestVisible = $false
+    if (-not $Script:NomOperation) { $Script:NomOperation = $Libelle.TrimEnd('…') }
     $ancien = $null
     if ($Bouton) { $ancien = $Bouton.Content; $Bouton.Content = $Libelle }
     $C.Barre.Value = 0
     $C.TxtStatut.Text = 'Préparation…'
-    $C.ZoneProgression.Visibility = 'Visible'
+    $C.TxtEta.Text = ''
+    $C.TxtProgTitre.Text = ($Libelle.TrimEnd('…') + ' en cours').ToUpper()
+    $C.TxtProgNom.Text = $Script:NomOperation
+    $C.CarteInstalle.Visibility = 'Collapsed'
+    $C.CarteProgression.Visibility = 'Visible'
+    Start-Apparition $C.CarteProgression
     try {
         & $Action
     } catch {
@@ -2526,20 +2742,287 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
             }
         } else {
             Write-Journal "ERREUR : $msg"
-            $C.TxtStatut.Text = 'Échec. Ouvrez « Afficher les détails » pour plus d''infos.'
+            $C.TxtStatut.Text = 'Échec. Cliquez sur « Détails » pour plus d''infos.'
             $null = Show-Alerte 'Une erreur est survenue' $msg
         }
     } finally {
         $Script:Occupe = $false
+        $Script:NomOperation = $null
         if ($Bouton) { $Bouton.Content = $ancien }
-        $C.Cote.IsHitTestVisible = $true
-        $C.Pages.IsHitTestVisible = $true
+        $C.CarteProgression.Visibility = 'Collapsed'
+        $C.CarteInstalle.Visibility = 'Visible'
         Update-Installe
         Update-EtatsPacks
         foreach ($p in 'PageReglages', 'PageCache', 'PageSauvegardes') {
             if ($C[$p].Visibility -eq 'Visible') { Show-Page $p }
         }
     }
+}
+
+# ---- Animations et couleur de chaque pack
+
+function Start-Apparition($Element, [int]$DelaiMs = 0) {
+    # Fondu + légère montée (style Apple)
+    if (-not $Element) { return }
+    $ease = New-Object Windows.Media.Animation.CubicEase; $ease.EasingMode = 'EaseOut'
+    $t = New-Object Windows.Media.TranslateTransform(0, 14)
+    $Element.RenderTransform = $t
+    $Element.Opacity = 0
+    $debut = [TimeSpan]::FromMilliseconds($DelaiMs)
+    $a = New-Object Windows.Media.Animation.DoubleAnimation(0, 1, [TimeSpan]::FromMilliseconds(280)); $a.BeginTime = $debut; $a.EasingFunction = $ease
+    $y = New-Object Windows.Media.Animation.DoubleAnimation(14, 0, [TimeSpan]::FromMilliseconds(320)); $y.BeginTime = $debut; $y.EasingFunction = $ease
+    $Element.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
+    $t.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $y)
+}
+
+function Get-CouleurDominante([string]$Chemin) {
+    # Couleur vive la plus présente dans l'image, ajustée pour rester lisible avec du texte blanc
+    if (-not $Chemin -or -not (Test-Path -LiteralPath $Chemin)) { return $null }
+    if (-not $Script:CacheCouleurs) { $Script:CacheCouleurs = @{} }
+    if ($Script:CacheCouleurs.ContainsKey($Chemin)) { return $Script:CacheCouleurs[$Chemin] }
+    try {
+        $bi = New-Object Windows.Media.Imaging.BitmapImage
+        $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.DecodePixelWidth = 40; $bi.UriSource = New-Object Uri($Chemin); $bi.EndInit()
+        $img = New-Object Windows.Media.Imaging.FormatConvertedBitmap($bi, [Windows.Media.PixelFormats]::Bgra32, $null, 0)
+        $w = $img.PixelWidth; $h = $img.PixelHeight; $pas = $w * 4
+        $px = New-Object byte[] ($pas * $h)
+        $img.CopyPixels($px, $pas, 0)
+        $poids = New-Object double[] 12; $sr = New-Object double[] 12; $sg = New-Object double[] 12; $sb = New-Object double[] 12
+        for ($i = 0; $i -lt $px.Length; $i += 4) {
+            $b = $px[$i]; $g = $px[$i + 1]; $r = $px[$i + 2]
+            $max = [Math]::Max($r, [Math]::Max($g, $b)); $min = [Math]::Min($r, [Math]::Min($g, $b))
+            if ($max -lt 60) { continue }
+            $s = ($max - $min) / $max
+            if ($s -lt 0.3) { continue }
+            $d = [double]($max - $min)
+            $teinte = if ($max -eq $r) { 60 * ((($g - $b) / $d) % 6) } elseif ($max -eq $g) { 60 * ((($b - $r) / $d) + 2) } else { 60 * ((($r - $g) / $d) + 4) }
+            if ($teinte -lt 0) { $teinte += 360 }
+            $k = [int][Math]::Floor($teinte / 30) % 12
+            $wgt = $s * ($max / 255.0)
+            $poids[$k] += $wgt; $sr[$k] += $r * $wgt; $sg[$k] += $g * $wgt; $sb[$k] += $b * $wgt
+        }
+        $best = -1; $bp = 0.0
+        for ($k = 0; $k -lt 12; $k++) { if ($poids[$k] -gt $bp) { $bp = $poids[$k]; $best = $k } }
+        if ($best -lt 0) { $Script:CacheCouleurs[$Chemin] = $null; return $null }
+        $r = $sr[$best] / $bp; $g = $sg[$best] / $bp; $b = $sb[$best] / $bp
+        # Saturation et luminosité ramenées dans une plage "bouton" (vif, texte blanc lisible)
+        $max = [Math]::Max($r, [Math]::Max($g, $b)); $min = [Math]::Min($r, [Math]::Min($g, $b))
+        $v = $max / 255.0; $s = if ($max -gt 0) { ($max - $min) / $max } else { 0 }
+        $vCible = [Math]::Min(0.86, [Math]::Max(0.74, $v)); $sCible = [Math]::Max(0.62, $s)
+        $f = { param($c) $n = if ($max -gt $min) { ($c - $min) / ($max - $min) } else { 0 }; [byte][Math]::Round(255 * $vCible * (1 - $sCible * (1 - $n))) }
+        $col = [Windows.Media.Color]::FromRgb((& $f $r), (& $f $g), (& $f $b))
+        # Trop clair pour du texte blanc (ex. vert des palmiers) : on assombrit jusqu'à une luminosité confortable
+        for ($k = 0; $k -lt 12; $k++) {
+            $lum = (0.2126 * $col.R + 0.7152 * $col.G + 0.0722 * $col.B) / 255
+            if ($lum -le 0.5) { break }
+            $col = [Windows.Media.Color]::FromRgb([byte]($col.R * 0.9), [byte]($col.G * 0.9), [byte]($col.B * 0.9))
+        }
+        $Script:CacheCouleurs[$Chemin] = $col
+        return $col
+    } catch { return $null }
+}
+
+function Set-BrosseAccent([Windows.Media.Color]$Couleur) {
+    # Remplace la couleur d'accent partout (les éléments y sont liés en ressource dynamique)
+    $b = New-Object Windows.Media.SolidColorBrush($Couleur); $b.Freeze()
+    $Script:BrosseAccent = $b
+    $Script:CouleurAffichee = $Couleur
+    $Script:Fenetre.Resources['Accent'] = $b.PSObject.BaseObject
+    # Teinte en haut de la page (dégradé vers le transparent)
+    $g = New-Object Windows.Media.LinearGradientBrush
+    $g.StartPoint = New-Object Windows.Point(0, 0); $g.EndPoint = New-Object Windows.Point(0, 1)
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0x38, $Couleur.R, $Couleur.G, $Couleur.B), 0)))
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0, $Couleur.R, $Couleur.G, $Couleur.B), 0.55)))
+    $g.Freeze()
+    if ($Script:C.TeinteHaut) { $Script:C.TeinteHaut.Background = $g.PSObject.BaseObject }
+}
+
+function Set-Accent($Couleur) {
+    # Change la couleur d'accent de toute l'interface en douceur (0,45 s) : boutons, barre, badges, teinte du haut
+    if ($null -eq $Couleur) { $Couleur = $Script:CouleurMarque }
+    if ($Script:CouleurCourante -eq $Couleur) { return }
+    $Script:CouleurCourante = $Couleur
+    $Script:AnimDe = if ($Script:CouleurAffichee) { $Script:CouleurAffichee } else { $Script:CouleurMarque }
+    $Script:AnimVers = $Couleur
+    $Script:AnimChrono = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $Script:MinuteurCouleur) {
+        $Script:MinuteurCouleur = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurCouleur.Interval = [TimeSpan]::FromMilliseconds(16)
+        $Script:MinuteurCouleur.Add_Tick({
+            $t = [Math]::Min(1.0, $Script:AnimChrono.Elapsed.TotalMilliseconds / 450.0)
+            $e = if ($t -lt 0.5) { 4 * $t * $t * $t } else { 1 - [Math]::Pow(-2 * $t + 2, 3) / 2 }   # ease-in-out
+            $de = $Script:AnimDe; $vers = $Script:AnimVers
+            $c = [Windows.Media.Color]::FromRgb(
+                [byte]($de.R + ($vers.R - $de.R) * $e), [byte]($de.G + ($vers.G - $de.G) * $e), [byte]($de.B + ($vers.B - $de.B) * $e))
+            Set-BrosseAccent $c
+            if ($t -ge 1) { $Script:MinuteurCouleur.Stop() }
+        })
+    }
+    $Script:MinuteurCouleur.Start()
+}
+
+function Get-CouleurPack($Pack) {
+    # Couleur choisie dans 7734 Studio, sinon couleur dominante de la couverture
+    if ($Pack -and ([string]$Pack.couleur) -match '^#[0-9A-Fa-f]{6}$') {
+        return [Windows.Media.ColorConverter]::ConvertFromString([string]$Pack.couleur)
+    }
+    $chemin = $null
+    if ($Pack -and $Pack.image) { $chemin = Get-ImageApercu ([string]$Pack.image) }
+    if (-not $chemin) { $chemin = $Script:FichierLogo }
+    return Get-CouleurDominante $chemin
+}
+
+# ---- Galerie et performance
+
+function Set-ImageGalerie([int]$Index) {
+    $C = $Script:C
+    $n = $Script:ImagesGalerie.Count
+    if ($n -eq 0) { return }
+    $Script:IndexGalerie = (($Index % $n) + $n) % $n
+    $C.GalImage.Background = $Script:ImagesGalerie[$Script:IndexGalerie]
+    $C.TxtGalCompte.Text = "$($Script:IndexGalerie + 1) / $n"
+    $a = New-Object Windows.Media.Animation.DoubleAnimation(0.35, 1, [TimeSpan]::FromMilliseconds(260))
+    $C.GalImage.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
+    for ($i = 0; $i -lt $C.GalMiniatures.Children.Count; $i++) {
+        $m = $C.GalMiniatures.Children[$i]
+        $m.BorderBrush = if ($i -eq $Script:IndexGalerie) { $Script:BrosseAccent } else { [Windows.Media.Brushes]::Transparent }
+        $m.Opacity = if ($i -eq $Script:IndexGalerie) { 1 } else { 0.6 }
+    }
+}
+
+function Show-Galerie($Pack) {
+    $C = $Script:C
+    $Script:ImagesGalerie = New-Object Collections.ArrayList
+    $C.GalMiniatures.Children.Clear()
+    foreach ($url in @($Pack.galerie | Where-Object { $_ })) {
+        $chemin = Get-ImageApercu ([string]$url)
+        $b = if ($chemin) { New-ImageBrush $chemin 1400 } else { $null }
+        if (-not $b) { continue }
+        $null = $Script:ImagesGalerie.Add($b)
+        $m = New-Object Windows.Controls.Border
+        $m.Width = 92; $m.Height = 56; $m.CornerRadius = 8; $m.Margin = New-Object Windows.Thickness(0, 0, 8, 0)
+        $m.BorderThickness = 2; $m.Cursor = [Windows.Input.Cursors]::Hand
+        $m.Background = New-ImageBrush $chemin 200
+        $m.Tag = $Script:ImagesGalerie.Count - 1
+        $m.Add_MouseLeftButtonDown({ param($s, $e) Set-ImageGalerie ([int]$s.Tag); $e.Handled = $true })
+        if ($C.GalMiniatures.Children.Count -lt 7) { $null = $C.GalMiniatures.Children.Add($m) }
+    }
+    $C.ZoneGalerie.Visibility = if ($Script:ImagesGalerie.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+    $multi = $Script:ImagesGalerie.Count -gt 1
+    foreach ($x in $C.GalPrec, $C.GalSuiv, $C.GalMiniatures) { $x.Visibility = if ($multi) { 'Visible' } else { 'Collapsed' } }
+    if ($Script:ImagesGalerie.Count -gt 0) { Set-ImageGalerie 0 }
+}
+
+function Show-Performance($Pack) {
+    # Badge Léger / Moyen / Lourd (réglé dans 7734 Studio) + avertissement si la carte graphique est ancienne
+    $C = $Script:C
+    $niveaux = @{
+        leger = @('LÉGER EN FPS', '#30D158'); moyen = @('MOYEN EN FPS', '#FF9F0A'); lourd = @('LOURD EN FPS', '#FF453A')
+    }
+    $perf = ([string]$Pack.performance).ToLower()
+    $C.AvertPerf.Visibility = 'Collapsed'
+    if (-not $niveaux.ContainsKey($perf)) { $C.BadgePerf.Visibility = 'Collapsed'; return }
+    $C.TxtPerf.Text = $niveaux[$perf][0]
+    $C.BadgePerf.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($niveaux[$perf][1]))
+    $C.BadgePerf.Visibility = 'Visible'
+    if (-not $Script:CarteGPU) { try { $Script:CarteGPU = Get-CarteGraphique } catch { } }
+    if ($Script:CarteGPU -and ($perf -in 'lourd', 'moyen') -and (Test-CarteAncienne $Script:CarteGPU)) {
+        $nom = $Script:CarteGPU -replace '^(NVIDIA|AMD|Intel\(R\))\s+', ''
+        $C.TxtAvertPerf.Text = if ($perf -eq 'lourd') {
+            "Ce pack est lourd : votre $nom risque d'avoir du mal (FPS en baisse). Le pack Opti est plus adapté."
+        } else {
+            "Ce pack demande un peu de puissance : sur votre $nom, baissez les ombres et les réflexions dans Paramètres graphiques si besoin."
+        }
+        $C.AvertPerf.Visibility = 'Visible'
+    }
+}
+
+# ---- Page « À la une »
+
+function ConvertTo-DateSortie([string]$Texte) {
+    if (-not $Texte) { return $null }
+    $formats = [string[]]@('dd/MM/yyyy HH:mm', 'dd/MM/yyyy', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd', 'yyyy-MM-ddTHH:mm', 'yyyy-MM-ddTHH:mm:ss')
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Texte.Trim(), $formats, [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { return $d }
+    return $null
+}
+
+function Get-PackALaUne {
+    $nom = [string]$Script:Config.a_la_une.pack
+    $p = $Script:Packs | Where-Object { $_.nom -eq $nom } | Select-Object -First 1
+    if (-not $p -and $Script:Packs.Count -gt 0) { $p = $Script:Packs[0] }
+    return $p
+}
+
+function Update-Compteur {
+    $C = $Script:C
+    $d = $Script:DateProchain
+    if (-not $d) { return }
+    $reste = $d - (Get-Date)
+    if ($reste.TotalSeconds -le 0) {
+        $C.Compteur.Visibility = 'Collapsed'
+        $C.TxtProchainDate.Text = 'Disponible très bientôt dans l''appli !'
+        return
+    }
+    $C.Compteur.Visibility = 'Visible'
+    $C.CptJ.Text = [string][Math]::Floor($reste.TotalDays)
+    $C.CptH.Text = '{0:00}' -f $reste.Hours
+    $C.CptM.Text = '{0:00}' -f $reste.Minutes
+    $C.CptS.Text = '{0:00}' -f $reste.Seconds
+}
+
+function Update-PageAccueil {
+    $C = $Script:C
+    $cfg = $Script:Config
+    $p = Get-PackALaUne
+    if ($p) {
+        $badge = if ($cfg.a_la_une.libelle) { [string]$cfg.a_la_une.libelle } else { 'Pack du mois' }
+        $C.TxtAccueilTitre.Text = $badge
+        $C.TxtMoisBadge.Text = $badge.ToUpper()
+        $C.TxtMoisNom.Text = [string]$p.nom
+        $C.TxtMoisDesc.Text = [string]$p.description
+        $chemin = if ($p.image) { Get-ImageApercu ([string]$p.image) } else { $null }
+        if (-not $chemin) { $chemin = $Script:FichierLogo }
+        $C.MoisFond.Background = New-ImageBrush $chemin 300
+        $b = New-ImageBrush $chemin 600; if ($b) { $b.Stretch = 'Uniform' }
+        $C.MoisCouverture.Background = $b
+        $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
+        $C.BtnMoisInstaller.Content = switch ($etat) { 'ajour' { 'Installé  ✓' } 'maj' { 'Mettre à jour' } default { 'Installer' } }
+        if ($etat -eq 'ajour') { $C.BtnMoisInstaller.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
+        else { $C.BtnMoisInstaller.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'Accent') }
+        Set-Accent (Get-CouleurPack $p)
+    }
+
+    # Prochain pack
+    $pr = $cfg.prochain_pack
+    $Script:DateProchain = if ($pr) { ConvertTo-DateSortie ([string]$pr.date) } else { $null }
+    if ($pr -and ($pr.titre -or $Script:DateProchain)) {
+        $C.CarteProchain.Visibility = 'Visible'
+        $C.TxtProchainTitre.Text = if ($pr.titre) { [string]$pr.titre } else { 'Pack mystère' }
+        $C.TxtProchainIndice.Text = [string]$pr.indice
+        $teaser = if ($pr.teaser) { Get-ImageApercu ([string]$pr.teaser) } else { $null }
+        $C.ProchainFond.Background = if ($teaser) { New-ImageBrush $teaser 200 } else { $null }
+        $C.TxtProchainDate.Text = if ($Script:DateProchain) { 'Sortie le ' + $Script:DateProchain.ToString('dddd d MMMM à HH:mm', [Globalization.CultureInfo]'fr-FR') } else { '' }
+        if ($Script:DateProchain) { Update-Compteur } else { $C.Compteur.Visibility = 'Collapsed' }
+        [Windows.Controls.Grid]::SetColumnSpan($C.CarteDerniereActu, 1); [Windows.Controls.Grid]::SetColumn($C.CarteDerniereActu, 2)
+    } else {
+        $C.CarteProchain.Visibility = 'Collapsed'
+        [Windows.Controls.Grid]::SetColumn($C.CarteDerniereActu, 0); [Windows.Controls.Grid]::SetColumnSpan($C.CarteDerniereActu, 3)
+    }
+
+    # Dernière actualité
+    $a = @($cfg.actus | Where-Object { $_ -and $_.titre }) | Select-Object -First 1
+    if ($a) {
+        $C.CarteDerniereActu.Visibility = 'Visible'
+        $C.TxtDerniereTitre.Text = [string]$a.titre
+        $C.TxtDerniereTexte.Text = [string]$a.texte
+    } else {
+        $C.CarteDerniereActu.Visibility = 'Collapsed'
+    }
+
+    Start-Apparition $C.CarteMois 0
+    Start-Apparition $C.CarteProchain 90
+    Start-Apparition $C.CarteDerniereActu 160
 }
 
 # ---- Comparateur avant / après
@@ -2761,8 +3244,11 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
         $propre = ($C.ChkPropre.Visibility -eq 'Visible') -and [bool]$C.ChkPropre.IsChecked
     }
 
-    $Script:PackEnCours = $p
-    $Script:PropreEnCours = $propre
+    if (-not $Script:Occupe) {
+        $Script:PackEnCours = $p
+        $Script:PropreEnCours = $propre
+        $Script:NomOperation = [string]$p.nom
+    }
     $libelle = if ($etat -eq 'maj') { 'Mise à jour…' } else { 'Installation…' }
     Invoke-Operation $C.BtnInstaller $libelle {
         Install-Pack $Script:PackEnCours $Script:CheminFiveM $Script:PropreEnCours
@@ -2961,7 +3447,8 @@ function Start-Interface {
     $accent = '#FF375F'
     if ($config.couleur -and $config.couleur -match '^#[0-9A-Fa-f]{6}$') { $accent = $config.couleur }
 
-    $xaml = $Script:Xaml.Replace('__ACCENT__', $accent).Replace('__TITRE__', [Security.SecurityElement]::Escape($titre))
+    # Accent en ressource dynamique : la couleur peut changer à la volée (couleur de chaque pack)
+    $xaml = $Script:Xaml.Replace('__ACCENT__', $accent).Replace('__TITRE__', [Security.SecurityElement]::Escape($titre)).Replace('{StaticResource Accent}', '{DynamicResource Accent}')
     # Identité propre dans la barre des tâches (sinon la fenêtre apparaît avec l'icône de PowerShell)
     $Script:BarreOk = $false
     foreach ($d in (Join-Path $PSScriptRoot 'BarreDesTaches.dll'), (Join-Path $PSScriptRoot 'sortie\BarreDesTaches.dll')) {
@@ -2992,18 +3479,56 @@ function Start-Interface {
             'BtnViderCache', 'ListeCache', 'TxtCacheTotal',
             'ListeCouches', 'BtnAnnulerDerniere', 'BtnToutRestaurer', 'TxtSauvRegl2', 'TxtSauvRegl2Sous', 'BtnRestaurerReglages',
             'ZoneProgression', 'Barre', 'TxtStatut', 'BtnDetails', 'ZoneLog', 'TxtLog',
+            'CarteInstalle', 'CarteProgression', 'TxtProgTitre', 'TxtProgNom', 'TxtEta',
             'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'ZoneQuantV', 'ListeOptionsQuantV', 'TxtNoteImport',
             'ZoneComparateur', 'Comparateur', 'CompAvant', 'CompApres', 'CompTrait', 'CompPoignee',
             'PageCommu', 'BtnDiscord', 'ZoneSondage', 'TxtSondageQuestion', 'TxtSondageSous', 'ListeChoix', 'TxtSondageInfo',
             'BtnVoter', 'ListeActus', 'TxtAucuneActu',
+            'ListeAccueil', 'TeinteHaut', 'PageAccueil', 'TxtAccueilTitre', 'CarteMois', 'GrilleMois', 'MoisFond', 'TxtMoisBadge',
+            'TxtMoisNom', 'TxtMoisDesc', 'BtnMoisInstaller', 'BtnMoisVoir', 'MoisCouverture', 'CarteProchain', 'GrilleProchain',
+            'ProchainFond', 'TxtProchainTitre', 'TxtProchainIndice', 'Compteur', 'CptJ', 'CptH', 'CptM', 'CptS', 'TxtProchainDate',
+            'CarteDerniereActu', 'TxtDerniereTitre', 'TxtDerniereTexte', 'BtnVoirCommu',
+            'BadgePerf', 'TxtPerf', 'AvertPerf', 'TxtAvertPerf', 'ZoneGalerie', 'GalImage', 'GalPrec', 'GalSuiv', 'TxtGalCompte', 'GalMiniatures',
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
             'TutoTexte', 'TutoPoints', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
-    $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut }
-    $Script:BrosseAccent = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($accent))
+    $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
+    $Script:CouleurMarque = [Windows.Media.ColorConverter]::ConvertFromString($accent)
+    $Script:CouleurCourante = $Script:CouleurMarque
+    $Script:BrosseAccent = New-Object Windows.Media.SolidColorBrush($Script:CouleurMarque)
+    # Couleur d'accent en ressource dynamique (BaseObject : WPF doit recevoir la brosse elle-même, pas l'enveloppe PowerShell)
+    Set-BrosseAccent $Script:CouleurMarque
     $Script:BrosseCadre = $C.CadreDepot.Stroke
+
+    # Coins arrondis des cartes « À la une » (les fonds flous débordent volontairement)
+    foreach ($g in $C.GrilleMois, $C.GrilleProchain) {
+        $g.Add_SizeChanged({
+            param($s, $e)
+            $r = if ($s.Name -eq 'GrilleMois') { 18 } else { 16 }
+            $s.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $s.ActualWidth, $s.ActualHeight)), $r, $r)
+        })
+    }
+    # Compte à rebours du prochain pack (mis à jour chaque seconde quand la page est affichée)
+    $Script:Minuteur = New-Object Windows.Threading.DispatcherTimer
+    $Script:Minuteur.Interval = [TimeSpan]::FromSeconds(1)
+    $Script:Minuteur.Add_Tick({ if ($Script:C.PageAccueil.Visibility -eq 'Visible') { Update-Compteur } })
+    $Script:Minuteur.Start()
+    # Galerie
+    $C.GalPrec.Add_Click({ Set-ImageGalerie ($Script:IndexGalerie - 1) })
+    $C.GalSuiv.Add_Click({ Set-ImageGalerie ($Script:IndexGalerie + 1) })
+    # À la une
+    $C.BtnMoisVoir.Add_Click({ $p = Get-PackALaUne; if ($p) { $Script:C.ListePacks.SelectedIndex = [array]::IndexOf($Script:Packs, $p) } })
+    $C.BtnMoisInstaller.Add_Click({
+        $p = Get-PackALaUne
+        if (-not $p) { return }
+        $i = [array]::IndexOf($Script:Packs, $p)
+        $Script:C.ListePacks.SelectedIndex = $i
+        Start-InstallPack $i $false
+    })
+    $C.BtnVoirCommu.Add_Click({ Select-Outil 'PageCommu' })
+    $C.CarteDerniereActu.Add_MouseLeftButtonUp({ Select-Outil 'PageCommu' })
 
     # Logo et icône
     # Bannière : coins arrondis (le fond flou déborde volontairement, on le découpe)
@@ -3085,6 +3610,7 @@ function Start-Interface {
         [pscustomobject]@{ Nom = 'Communauté';              Icone = [string][char]0xE716; Page = 'PageCommu';       Badge = [Windows.Visibility]::Collapsed }
     )
     $C.ListeOutils.ItemsSource = $Script:Outils
+    $C.ListeAccueil.ItemsSource = @([pscustomobject]@{ Nom = 'À la une'; Icone = [string][char]0xE734 })
 
     $Script:CheminFiveM = Find-CheminFiveM
     try { Clear-TelechargementsAnciens } catch { }
@@ -3102,8 +3628,8 @@ function Start-Interface {
     $C.AlerteNon.Add_Click({ $Script:ReponseAlerte = $false; if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
 
     $C.BtnDetails.Add_Click({
-        $z = $Script:C.ZoneLog
-        if ($z.Visibility -eq 'Visible') { $z.Visibility = 'Collapsed'; $Script:C.BtnDetails.Content = 'Afficher les détails' }
+        $z = $Script:C.ZoneProgression
+        if ($z.Visibility -eq 'Visible') { $z.Visibility = 'Collapsed'; $Script:C.BtnDetails.Content = 'Détails' }
         else { $z.Visibility = 'Visible'; $Script:C.BtnDetails.Content = 'Masquer les détails' }
     })
 
@@ -3112,6 +3638,7 @@ function Start-Interface {
         $i = $Script:C.ListePacks.SelectedIndex
         if ($i -lt 0) { return }
         $Script:C.ListeOutils.SelectedIndex = -1
+        $Script:C.ListeAccueil.SelectedIndex = -1
         Show-Page 'PagePack'
         Show-Pack $i
     })
@@ -3119,7 +3646,14 @@ function Start-Interface {
         $i = $Script:C.ListeOutils.SelectedIndex
         if ($i -lt 0) { return }
         $Script:C.ListePacks.SelectedIndex = -1
+        $Script:C.ListeAccueil.SelectedIndex = -1
         Show-Page $Script:Outils[$i].Page
+    })
+    $C.ListeAccueil.Add_SelectionChanged({
+        if ($Script:C.ListeAccueil.SelectedIndex -lt 0) { return }
+        $Script:C.ListePacks.SelectedIndex = -1
+        $Script:C.ListeOutils.SelectedIndex = -1
+        Show-Page 'PageAccueil'
     })
     $C.BtnVersSauvegardes.Add_Click({ Select-Outil 'PageSauvegardes' })
 
@@ -3252,6 +3786,8 @@ function Start-Interface {
         $iInstalle = 0
         for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if ((Get-EtatPack $Script:Packs[$i] $couches) -ne 'absent') { $iInstalle = $i } }
         $C.ListePacks.SelectedIndex = $iInstalle
+        # On ouvre sur « À la une » (pack du mois, prochain pack, dernière actu)
+        $C.ListeAccueil.SelectedIndex = 0
     } else { Select-Outil 'PageImport' }
     Update-Installe
     Update-EtatsPacks
@@ -3273,11 +3809,17 @@ function Start-Interface {
 
     if ($Capture) {
         # Mode capture (vérification visuelle) : rend la fenêtre dans un PNG puis quitte
-        if ($CapturePage) { Select-Outil $CapturePage }
+        if ($CapturePage -eq 'PageAccueil') { $C.ListeAccueil.SelectedIndex = 0 }
+        elseif ($CapturePage) { Select-Outil $CapturePage }
         if ($CapturePack -ge 0) { $C.ListePacks.SelectedIndex = $CapturePack }
         if ($CaptureFichier) { Select-FichierMaj $CaptureFichier }
         # Captures publiables : pas de nom d'utilisateur Windows à l'écran
         $C.TxtChemin.Text = 'C:\Users\…\AppData\Local\FiveM\FiveM.app'
+        if ($CaptureProgression) {
+            $C.CarteInstalle.Visibility = 'Collapsed'; $C.CarteProgression.Visibility = 'Visible'
+            $C.TxtProgTitre.Text = 'INSTALLATION EN COURS'; $C.TxtProgNom.Text = 'Miami'
+            $C.Barre.Value = 38; $C.TxtStatut.Text = 'Téléchargement  ·  5,2 Go sur 8,2 Go  ·  24,6 Mo/s'; $C.TxtEta.Text = Format-Duree 125
+        }
         if ($CaptureTuto -ge 0) {
             $win.Add_ContentRendered({
                 Start-Tuto

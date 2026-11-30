@@ -1,4 +1,4 @@
-# Construit, dans le dossier "sortie" :
+﻿# Construit, dans le dossier "sortie" :
 #   - 7734.exe        : l'application (Installateur.ps1 + packs.json + logo + images + version)
 #   - 7734 Setup.exe  : le programme d'installation à distribuer (il contient 7734.exe)
 # La version vient de version.txt (ex. 1.0.0). Relancez ce script après chaque modification.
@@ -48,8 +48,10 @@ function Invoke-Csc([string[]]$Arguments) {
 }
 
 # 0. Petite bibliothèque pour l'icône dans la barre des tâches (chargée par l'app et le setup)
-$dll = Join-Path $sortie 'BarreDesTaches.dll'
+# Construite dans un dossier temporaire : la copie de sortie\ peut être utilisée par 7734 Studio ouvert
+$dll = Join-Path $env:TEMP ('BarreDesTaches_' + [Guid]::NewGuid().ToString('N') + '.dll')
 Invoke-Csc @('/nologo', '/target:library', '/optimize+', "/out:$dll", 'source\BarreDesTaches.cs')
+try { Copy-Item -LiteralPath $dll -Destination (Join-Path $sortie 'BarreDesTaches.dll') -Force } catch { }
 
 # 1. L'application
 $a = @('/nologo', '/target:winexe', '/optimize+', "/out:$app", '/reference:System.Windows.Forms.dll',

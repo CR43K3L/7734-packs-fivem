@@ -93,6 +93,14 @@ function Set-Modifie {
     Update-EtatPublication
 }
 
+function ConvertTo-DateSortie([string]$Texte) {
+    if (-not $Texte) { return $null }
+    $formats = [string[]]@('dd/MM/yyyy HH:mm', 'dd/MM/yyyy', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd')
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Texte.Trim(), $formats, [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { return $d }
+    return $null
+}
+
 function Get-Slug([string]$Texte) {
     $t = $Texte.Normalize([Text.NormalizationForm]::FormD)
     $t = -join ($t.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })
@@ -262,6 +270,23 @@ $Script:Xaml = @'
       <Setter Property="FontSize" Value="26"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="#F5F5F7"/>
+    </Style>
+    <Style x:Key="Segment" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" CornerRadius="6" Padding="12,5" Margin="1" Background="Transparent"><ContentPresenter HorizontalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="Interrupteur" TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/>
@@ -446,6 +471,30 @@ $Script:Xaml = @'
                 </StackPanel>
               </UniformGrid>
               <TextBlock Style="{StaticResource Aide}" Text="Avant / après : deux captures prises au même endroit, sans puis avec le pack. Le comparateur n'apparaît que si les deux sont là."/>
+
+              <TextBlock Text="Galerie (captures en jeu)" Style="{StaticResource Etiquette}"/>
+              <WrapPanel x:Name="GalerieS"/>
+              <Button x:Name="BtnGalerieAjouter" Style="{StaticResource Secondaire}" Content="+ Ajouter des captures" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+              <TextBlock Style="{StaticResource Aide}" Text="Plusieurs images à la fois possibles. Elles défilent dans un carrousel sur la page du pack."/>
+
+              <TextBlock Text="Impact sur les FPS" Style="{StaticResource Etiquette}"/>
+              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+                <StackPanel x:Name="SegPerf" Orientation="Horizontal">
+                  <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Non indiqué" Tag=""/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Léger" Tag="leger"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Moyen" Tag="moyen"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Lourd" Tag="lourd"/>
+                </StackPanel>
+              </Border>
+              <TextBlock Style="{StaticResource Aide}" Text="Badge affiché sur la page du pack. Si « Moyen » ou « Lourd » et que le joueur a une carte ancienne (GTX 10xx ou moins), l'appli le prévient."/>
+
+              <TextBlock Text="Couleur du pack" Style="{StaticResource Etiquette}"/>
+              <StackPanel Orientation="Horizontal">
+                <Border x:Name="ApercuCouleur" Width="40" Height="40" CornerRadius="10" Background="#3A3A3C"/>
+                <TextBox x:Name="TxtCouleur" Style="{StaticResource Champ}" Width="130" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                <Button x:Name="BtnCouleurAuto" Style="{StaticResource Lien}" Content="Automatique" VerticalAlignment="Center" Margin="8,0,0,0"/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Aide}" Text="Vide = automatique (couleur de la couverture). Sinon un code comme #FF2D92 : boutons, barre et fond de la page prennent cette couleur."/>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -544,6 +593,82 @@ $Script:Xaml = @'
             </Grid>
             <TextBlock x:Name="TxtCsvInfo" Style="{StaticResource Aide}"
                        Text="Dans le formulaire : Réponses &gt; Associer à Sheets. Dans la feuille : Fichier &gt; Partager &gt; Publier sur le Web &gt; « Valeurs séparées par des virgules (.csv) » &gt; Publier. Collez ce lien ici : les joueurs verront les pourcentages après avoir voté."/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- À LA UNE -->
+        <ScrollViewer x:Name="PageUne" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="28,0,28,24">
+            <TextBlock Text="À la une" Style="{StaticResource Titre}"/>
+            <TextBlock Text="La page d'accueil de l'appli : le pack du mois et le compte à rebours jusqu'au prochain." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
+
+            <TextBlock Text="PACK DU MOIS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+              <StackPanel>
+                <TextBlock Text="Pack mis en avant" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                <WrapPanel x:Name="ChoixUne"/>
+                <TextBlock Text="Étiquette" Style="{StaticResource Etiquette}"/>
+                <TextBox x:Name="TxtUneLibelle" Style="{StaticResource Champ}"/>
+                <TextBlock Style="{StaticResource Aide}" Text="Ex. « Pack de décembre ». Affichée en grand sur la page d'accueil."/>
+              </StackPanel>
+            </Border>
+
+            <TextBlock Text="PROCHAIN PACK (COMPTE À REBOURS)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Titre" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                  <TextBox x:Name="TxtProTitre" Style="{StaticResource Champ}"/>
+                  <TextBlock Text="Indice" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtProIndice" Style="{StaticResource Champ}"/>
+                  <TextBlock Text="Date de sortie" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtProDate" Style="{StaticResource Champ}"/>
+                  <TextBlock x:Name="TxtProDateInfo" Style="{StaticResource Aide}" Text="Format : 01/01/2027 18:00"/>
+                  <Button x:Name="BtnProRetirer" Style="{StaticResource Lien}" Foreground="#FF453A" Content="Retirer le compte à rebours" HorizontalAlignment="Left" Margin="-6,10,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Image teaser (floutée)" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                  <Border x:Name="ImgTeaser" Height="130" CornerRadius="10" Background="#1C1C1E"/>
+                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnTeaser" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnTeaserX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                  <TextBlock Style="{StaticResource Aide}" Text="Floutée dans l'appli : on devine l'ambiance sans tout dévoiler."/>
+                </StackPanel>
+              </Grid>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- STATISTIQUES -->
+        <ScrollViewer x:Name="PageStats" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="28,0,28,24">
+            <Grid>
+              <StackPanel>
+                <TextBlock Text="Statistiques" Style="{StaticResource Titre}"/>
+                <TextBlock Text="Téléchargements de l'appli (comptés par GitHub) et résultats du sondage." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
+              </StackPanel>
+              <Button x:Name="BtnStatsActualiser" Style="{StaticResource Secondaire}" Content="Actualiser" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
+            <UniformGrid Columns="2" Margin="0,20,0,0">
+              <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,16" Margin="0,0,9,0">
+                <StackPanel>
+                  <TextBlock Text="TÉLÉCHARGEMENTS DE L'APPLI" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+                  <TextBlock x:Name="TxtStatTotal" FontSize="40" FontWeight="Bold" Foreground="{StaticResource Texte}" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtStatTotalSous" FontSize="12" Foreground="{StaticResource Texte2}"/>
+                </StackPanel>
+              </Border>
+              <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,16" Margin="9,0,0,0">
+                <StackPanel>
+                  <TextBlock Text="VOTES AU SONDAGE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+                  <TextBlock x:Name="TxtStatVotes" FontSize="40" FontWeight="Bold" Foreground="{StaticResource Texte}" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtStatVotesSous" FontSize="12" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+            <TextBlock Text="PAR VERSION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="18,14"><StackPanel x:Name="ListeStatsVersions"/></Border>
+            <TextBlock Text="SONDAGE EN COURS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="18,14"><StackPanel x:Name="ListeStatsSondage"/></Border>
+            <TextBlock Style="{StaticResource Aide}" Text="Le nombre de packs installés n'est pas compté : l'appli n'envoie aucune donnée sur les joueurs."/>
           </StackPanel>
         </ScrollViewer>
 
@@ -657,6 +782,10 @@ function Show-PackForm {
     Set-Image $C.ImgCouv ([string]$p.image)
     Set-Image $C.ImgAvant ([string]$p.avant)
     Set-Image $C.ImgApres ([string]$p.apres)
+    foreach ($rb in $C.SegPerf.Children) { $rb.IsChecked = ([string]$rb.Tag -eq ([string]$p.performance).ToLower()) }
+    $C.TxtCouleur.Text = [string]$p.couleur
+    Update-ApercuCouleur
+    Show-GalerieStudio
     $Script:Chargement = $false
 }
 
@@ -748,11 +877,186 @@ function Show-Sondage {
     $Script:Chargement = $false
 }
 
+# ---- Pack : galerie, couleur
+
+function Update-ApercuCouleur {
+    $C = $Script:S
+    $t = $C.TxtCouleur.Text.Trim()
+    $C.ApercuCouleur.Background = if ($t -match '^#[0-9A-Fa-f]{6}$') {
+        New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($t))
+    } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
+}
+
+function Show-GalerieStudio {
+    $C = $Script:S
+    $C.GalerieS.Children.Clear()
+    $p = $C.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $i = 0
+    foreach ($url in @($p.galerie | Where-Object { $_ })) {
+        $g = New-Object Windows.Controls.Grid
+        $g.Width = 120; $g.Height = 74; $g.Margin = New-Object Windows.Thickness(0, 0, 8, 8)
+        $b = New-Object Windows.Controls.Border
+        $b.CornerRadius = 8
+        $chemin = Get-CheminImageLocal ([string]$url)
+        $b.Background = if ($chemin) { New-ImageBrush $chemin 240 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E')) }
+        $x = New-Object Windows.Controls.Button
+        $x.Style = $Script:Fenetre.FindResource('Icone')
+        $x.Content = [string][char]0xE711
+        $x.Padding = New-Object Windows.Thickness(7, 5, 7, 5)
+        $x.FontSize = 9
+        $x.HorizontalAlignment = 'Right'; $x.VerticalAlignment = 'Top'; $x.Margin = New-Object Windows.Thickness(0, 4, 4, 0)
+        $x.ToolTip = 'Retirer'
+        $x.Tag = $i
+        $x.Add_Click({
+            param($s, $e)
+            $p = $Script:S.LstPacks.SelectedItem
+            $liste = New-Object Collections.ArrayList
+            foreach ($u in @($p.galerie | Where-Object { $_ })) { $null = $liste.Add($u) }
+            $liste.RemoveAt([int]$s.Tag)
+            Set-ChampPack 'galerie' @($liste.ToArray())
+            Show-GalerieStudio
+        })
+        $null = $g.Children.Add($b); $null = $g.Children.Add($x)
+        $null = $C.GalerieS.Children.Add($g)
+        $i++
+    }
+}
+
+function Add-CapturesGalerie {
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'Ajouter des captures en jeu'
+    $dlg.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'
+    $dlg.Multiselect = $true
+    if (-not $dlg.ShowDialog($Script:Fenetre)) { return }
+    $liste = New-Object Collections.ArrayList
+    foreach ($u in @($p.galerie | Where-Object { $_ })) { $null = $liste.Add($u) }
+    $base = Get-Slug ([string]$p.nom)
+    foreach ($f in $dlg.FileNames) {
+        $n = 1
+        do { $nom = "$base-galerie-$n" + [IO.Path]::GetExtension($f).ToLower(); $n++ } while (Test-Path (Join-Path $PSScriptRoot "images\$nom"))
+        Copy-Item -LiteralPath $f -Destination (Join-Path $PSScriptRoot "images\$nom")
+        $null = $liste.Add((Get-UrlImage $nom))
+    }
+    Set-ChampPack 'galerie' @($liste.ToArray())
+    Show-GalerieStudio
+}
+
+# ---- À la une
+
+function Show-Une {
+    $C = $Script:S
+    $Script:Chargement = $true
+    $une = $Script:Cfg.a_la_une
+    $C.ChoixUne.Children.Clear()
+    $style = $Script:Fenetre.FindResource('Segment')
+    foreach ($p in $Script:ListePacks) {
+        $rb = New-Object Windows.Controls.RadioButton
+        $rb.Style = $style; $rb.GroupName = 'une'; $rb.Content = [string]$p.nom; $rb.Tag = [string]$p.nom
+        $rb.Margin = New-Object Windows.Thickness(0, 0, 6, 6)
+        $rb.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+        $rb.IsChecked = ($une -and [string]$une.pack -eq [string]$p.nom)
+        $rb.Add_Checked({ param($s, $e) if (-not $Script:Chargement) { Set-ObjetCfg 'a_la_une' 'pack' ([string]$s.Tag) } })
+        $null = $C.ChoixUne.Children.Add($rb)
+    }
+    $C.TxtUneLibelle.Text = if ($une) { [string]$une.libelle } else { '' }
+    $pr = $Script:Cfg.prochain_pack
+    $C.TxtProTitre.Text = if ($pr) { [string]$pr.titre } else { '' }
+    $C.TxtProIndice.Text = if ($pr) { [string]$pr.indice } else { '' }
+    $C.TxtProDate.Text = if ($pr) { [string]$pr.date } else { '' }
+    Set-Image $C.ImgTeaser $(if ($pr) { [string]$pr.teaser } else { '' })
+    Update-InfoDate
+    $Script:Chargement = $false
+}
+
+function Set-ObjetCfg([string]$Objet, [string]$Champ, $Valeur) {
+    # Crée au besoin a_la_une / prochain_pack, puis renseigne le champ
+    if ($Script:Chargement) { return }
+    if (-not $Script:Cfg.$Objet) { Set-Prop $Script:Cfg $Objet ([pscustomobject]@{}) }
+    Set-Prop $Script:Cfg.$Objet $Champ $Valeur
+    Set-Modifie
+}
+
+function Update-InfoDate {
+    $C = $Script:S
+    $t = $C.TxtProDate.Text.Trim()
+    if (-not $t) { $C.TxtProDateInfo.Text = 'Format : 01/01/2027 18:00 (sans date : pas de compte à rebours)'; return }
+    $d = ConvertTo-DateSortie $t
+    $C.TxtProDateInfo.Text = if ($d) { '✓ ' + $d.ToString('dddd d MMMM yyyy à HH:mm', $Script:Fr) } else { '✗ Date non reconnue. Format : 01/01/2027 18:00' }
+}
+
+# ---- Statistiques
+
+function Show-Stats {
+    $C = $Script:S
+    $C.TxtStatTotal.Text = '…'; $C.TxtStatVotes.Text = '…'
+    $C.ListeStatsVersions.Children.Clear(); $C.ListeStatsSondage.Children.Clear()
+    Invoke-Rafraichir
+    try {
+        # ConvertFrom-Json (PowerShell 5) renvoie la liste d'un bloc : on la déroule version par version
+        $json = Get-TexteWeb "https://api.github.com/repos/$($Script:Depot)/releases" 8000 | ConvertFrom-Json
+        $rel = @($json | ForEach-Object { $_ })
+        $lignes = foreach ($r in $rel) {
+            $n = 0; foreach ($a in @($r.assets | Where-Object { $_.name -like '*Setup*.exe' })) { $n += [int]$a.download_count }
+            [pscustomobject]@{ Version = [string]$r.tag_name; Date = ([datetime]$r.published_at).ToLocalTime(); N = $n }
+        }
+        $total = 0; foreach ($l in $lignes) { $total += $l.N }
+        $C.TxtStatTotal.Text = [string]$total
+        $C.TxtStatTotalSous.Text = "sur $(@($lignes).Count) version$(if (@($lignes).Count -gt 1) { 's' })"
+        $max = [Math]::Max(1, (@($lignes | ForEach-Object { $_.N }) | Measure-Object -Maximum).Maximum)
+        foreach ($l in $lignes) { $null = $C.ListeStatsVersions.Children.Add((New-BarreStat "$($l.Version)   ·   $($l.Date.ToString('d MMM yyyy', $Script:Fr))" $l.N $max '#FF375F')) }
+    } catch {
+        $C.TxtStatTotal.Text = '–'; $C.TxtStatTotalSous.Text = 'GitHub injoignable : ' + $_.Exception.Message
+    }
+    $s = $Script:Cfg.sondage
+    if ($s -and $s.question) {
+        try {
+            $r = Get-ResultatsSondage $s
+            if ($r) {
+                $C.TxtStatVotes.Text = [string]$r.Total
+                $C.TxtStatVotesSous.Text = [string]$s.question
+                $max = [Math]::Max(1, ($r.Compte.Values | Measure-Object -Maximum).Maximum)
+                foreach ($k in $r.Compte.Keys) { $null = $C.ListeStatsSondage.Children.Add((New-BarreStat $k $r.Compte[$k] $max '#30D158')) }
+            } else {
+                $C.TxtStatVotes.Text = '–'; $C.TxtStatVotesSous.Text = 'Ajoutez le lien des résultats (page Sondage, étape 3).'
+            }
+        } catch { $C.TxtStatVotes.Text = '–'; $C.TxtStatVotesSous.Text = 'Résultats illisibles : ' + $_.Exception.Message }
+    } else {
+        $C.TxtStatVotes.Text = '–'; $C.TxtStatVotesSous.Text = 'Pas de sondage en cours.'
+    }
+}
+
+function New-BarreStat([string]$Libelle, [int]$N, [int]$Max, [string]$Couleur) {
+    $sp = New-Object Windows.Controls.StackPanel
+    $sp.Margin = New-Object Windows.Thickness(0, 0, 0, 12)
+    $g = New-Object Windows.Controls.Grid
+    $t1 = New-Object Windows.Controls.TextBlock; $t1.Text = $Libelle; $t1.FontSize = 13; $t1.FontWeight = 'SemiBold'
+    $t1.Foreground = [Windows.Media.Brushes]::WhiteSmoke
+    $t2 = New-Object Windows.Controls.TextBlock; $t2.Text = [string]$N; $t2.FontSize = 13; $t2.FontWeight = 'Bold'; $t2.HorizontalAlignment = 'Right'
+    $t2.Foreground = [Windows.Media.Brushes]::WhiteSmoke
+    $null = $g.Children.Add($t1); $null = $g.Children.Add($t2)
+    $barre = New-Object Windows.Controls.Grid; $barre.Height = 8; $barre.Margin = New-Object Windows.Thickness(0, 6, 0, 0)
+    $c1 = New-Object Windows.Controls.ColumnDefinition; $c1.Width = New-Object Windows.GridLength([Math]::Max(0.001, $N), 'Star')
+    $c2 = New-Object Windows.Controls.ColumnDefinition; $c2.Width = New-Object Windows.GridLength([Math]::Max(0.001, $Max - $N), 'Star')
+    $barre.ColumnDefinitions.Add($c1); $barre.ColumnDefinitions.Add($c2)
+    $fond = New-Object Windows.Controls.Border; $fond.CornerRadius = 4; [Windows.Controls.Grid]::SetColumnSpan($fond, 2)
+    $fond.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+    $plein = New-Object Windows.Controls.Border; $plein.CornerRadius = 4
+    $plein.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($Couleur))
+    $null = $barre.Children.Add($fond); if ($N -gt 0) { $null = $barre.Children.Add($plein) }
+    $null = $sp.Children.Add($g); $null = $sp.Children.Add($barre)
+    return $sp
+}
+
 # ---- Navigation
 
 function Show-PageStudio([string]$Nom) {
     $C = $Script:S
-    foreach ($p in 'PagePacks', 'PageActus', 'PageSondage', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
+    foreach ($p in 'PageUne', 'PagePacks', 'PageActus', 'PageSondage', 'PageStats', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
+    if ($Nom -eq 'PageUne') { Show-Une }
+    if ($Nom -eq 'PageStats') { Show-Stats }
 }
 
 function Invoke-Publication {
@@ -786,7 +1090,15 @@ function Invoke-Publication {
 function Start-Studio {
     Read-Contenu
     $dll = Join-Path $PSScriptRoot 'sortie\BarreDesTaches.dll'
-    if (Test-Path -LiteralPath $dll) { try { Add-Type -Path $dll; [BarreDesTaches]::DefinirIdentite('7734.Studio') } catch { } }
+    if (Test-Path -LiteralPath $dll) {
+        # Chargée depuis une copie : l'original reste libre pour la construction de l'appli
+        try {
+            $copie = Join-Path $env:TEMP 'BarreDesTaches_studio.dll'
+            Copy-Item -LiteralPath $dll -Destination $copie -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $copie)) { $copie = $dll }
+            Add-Type -Path $copie; [BarreDesTaches]::DefinirIdentite('7734.Studio')
+        } catch { }
+    }
 
     $win = [Windows.Markup.XamlReader]::Parse($Script:Xaml)
     $Script:Fenetre = $win
@@ -800,7 +1112,11 @@ function Start-Studio {
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
             'BtnCreerForm', 'TxtLienForm', 'BtnLireForm', 'TxtFormInfo', 'TxtLienCsv', 'BtnTesterCsv', 'TxtCsvInfo',
             'PageReglages', 'TxtDiscord', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
-            'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui'
+            'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
+            'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
+            'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
+            'ImgTeaser', 'BtnTeaser', 'BtnTeaserX',
+            'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage'
     foreach ($n in $noms) { $Script:S[$n] = $win.FindName($n) }
     $C = $Script:S
 
@@ -814,9 +1130,11 @@ function Start-Studio {
     } catch { }
 
     $Script:Pages = @(
+        [pscustomobject]@{ Nom = 'À la une';    Icone = [string][char]0xE734; Page = 'PageUne' },
         [pscustomobject]@{ Nom = 'Packs';       Icone = [string][char]0xE8F1; Page = 'PagePacks' },
         [pscustomobject]@{ Nom = 'Actualités';  Icone = [string][char]0xE8BD; Page = 'PageActus' },
         [pscustomobject]@{ Nom = 'Sondage';     Icone = [string][char]0xE8FD; Page = 'PageSondage' },
+        [pscustomobject]@{ Nom = 'Statistiques'; Icone = [string][char]0xE9D2; Page = 'PageStats' },
         [pscustomobject]@{ Nom = 'Réglages';    Icone = [string][char]0xE713; Page = 'PageReglages' }
     )
     $C.Nav.ItemsSource = $Script:Pages
@@ -865,6 +1183,31 @@ function Start-Studio {
     $C.BtnCouvX.Add_Click({ Set-ChampPack 'image' ''; Show-PackForm })
     $C.BtnAvantX.Add_Click({ Set-ChampPack 'avant' ''; Show-PackForm })
     $C.BtnApresX.Add_Click({ Set-ChampPack 'apres' ''; Show-PackForm })
+    $C.BtnGalerieAjouter.Add_Click({ Add-CapturesGalerie })
+    foreach ($rb in $C.SegPerf.Children) { $rb.Add_Click({ param($s, $e) Set-ChampPack 'performance' ([string]$s.Tag) }) }
+    $C.TxtCouleur.Add_TextChanged({ Update-ApercuCouleur; Set-ChampPack 'couleur' $Script:S.TxtCouleur.Text.Trim() })
+    $C.BtnCouleurAuto.Add_Click({ $Script:S.TxtCouleur.Text = '' })
+
+    # À la une
+    $C.TxtUneLibelle.Add_TextChanged({ Set-ObjetCfg 'a_la_une' 'libelle' $Script:S.TxtUneLibelle.Text })
+    $C.TxtProTitre.Add_TextChanged({ Set-ObjetCfg 'prochain_pack' 'titre' $Script:S.TxtProTitre.Text })
+    $C.TxtProIndice.Add_TextChanged({ Set-ObjetCfg 'prochain_pack' 'indice' $Script:S.TxtProIndice.Text })
+    $C.TxtProDate.Add_TextChanged({ Update-InfoDate; Set-ObjetCfg 'prochain_pack' 'date' $Script:S.TxtProDate.Text.Trim() })
+    $C.BtnTeaser.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'
+        if (-not $dlg.ShowDialog($Script:Fenetre)) { return }
+        $nom = 'prochain-teaser-' + (Get-Date -Format 'yyyyMMddHHmmss') + [IO.Path]::GetExtension($dlg.FileName).ToLower()
+        Copy-Item -LiteralPath $dlg.FileName -Destination (Join-Path $PSScriptRoot "images\$nom")
+        Set-ObjetCfg 'prochain_pack' 'teaser' (Get-UrlImage $nom)
+        Show-Une
+    })
+    $C.BtnTeaserX.Add_Click({ Set-ObjetCfg 'prochain_pack' 'teaser' ''; Show-Une })
+    $C.BtnProRetirer.Add_Click({
+        if (-not (Show-Alerte 'Retirer le compte à rebours ?' 'La carte « Prochain pack » disparaîtra de la page d''accueil après publication.' $true 'Retirer')) { return }
+        $Script:Cfg.PSObject.Properties.Remove('prochain_pack'); Set-Modifie; Show-Une
+    })
+    $C.BtnStatsActualiser.Add_Click({ Show-Stats })
     $C.BtnPackAjouter.Add_Click({
         $null = $Script:ListePacks.Add([pscustomobject]@{ nom = 'Nouveau pack'; version = ''; taille = ''; description = ''; lien = ''; image = ''; avant = ''; apres = ''; dossier_gta = $false })
         Set-Modifie
