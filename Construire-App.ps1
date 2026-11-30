@@ -47,10 +47,15 @@ function Invoke-Csc([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Échec de la compilation (code $LASTEXITCODE). Si l'erreur parle d'un fichier utilisé, fermez 7734 et relancez." }
 }
 
+# 0. Petite bibliothèque pour l'icône dans la barre des tâches (chargée par l'app et le setup)
+$dll = Join-Path $sortie 'BarreDesTaches.dll'
+Invoke-Csc @('/nologo', '/target:library', '/optimize+', "/out:$dll", 'source\BarreDesTaches.cs')
+
 # 1. L'application
 $a = @('/nologo', '/target:winexe', '/optimize+', "/out:$app", '/reference:System.Windows.Forms.dll',
+       '/win32manifest:source\app.manifest',   # toujours lancé en administrateur
        '/resource:Installateur.ps1,Installateur.ps1', '/resource:packs.json,packs.json',
-       '/resource:logo.png,logo.png', '/resource:version.txt,version.txt')
+       '/resource:logo.png,logo.png', '/resource:version.txt,version.txt', "/resource:$dll,BarreDesTaches.dll")
 if (Test-Path 'icone.ico') { $a += '/win32icon:icone.ico' }
 if (Test-Path 'images') { foreach ($img in Get-ChildItem 'images' -File) { $a += "/resource:images\$($img.Name),images\$($img.Name)" } }
 $a += 'source\Lanceur.cs', 'source\Version.g.cs'
@@ -59,7 +64,7 @@ Invoke-Csc $a
 # 2. Le programme d'installation (contient l'application)
 $a = @('/nologo', '/target:winexe', '/optimize+', "/out:$setup", '/reference:System.Windows.Forms.dll', '/reference:System.Core.dll',
        '/resource:source\Setup.ps1,Setup.ps1', '/resource:logo.png,logo.png', '/resource:version.txt,version.txt',
-       "/resource:$app,7734.exe")
+       "/resource:$app,7734.exe", "/resource:$dll,BarreDesTaches.dll")
 if (Test-Path 'icone.ico') { $a += '/win32icon:icone.ico' }
 $a += 'source\SetupLanceur.cs', 'source\Version.g.cs'
 Invoke-Csc $a

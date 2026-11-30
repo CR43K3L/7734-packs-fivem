@@ -17,7 +17,7 @@
 
 1. Téléchargez **`7734.Setup.exe`** depuis la [dernière version](https://github.com/CR43K3L/7734-packs-fivem/releases/latest).
 2. Lancez-le et cliquez sur **Installer**. Aucun droit administrateur n'est nécessaire.
-3. Ouvrez **7734** depuis le Bureau ou le menu Démarrer : un petit tutoriel vous guide au premier lancement.
+3. Ouvrez **7734** depuis le Bureau ou le menu Démarrer et acceptez la demande d'autorisation de Windows : l'application s'ouvre en mode administrateur, car les packs modifient le dossier de GTA V. Un petit tutoriel vous guide au premier lancement.
 
 > Windows peut afficher « Windows a protégé votre ordinateur » au premier lancement, car l'application n'est pas signée.
 > Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.

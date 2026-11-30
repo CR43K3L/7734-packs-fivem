@@ -674,6 +674,7 @@ function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$Depu
             version    = [string]$Infos.version
             type       = [string]$Infos.type
             date       = (Get-Date -Format 'dd/MM/yyyy HH:mm')
+            lien       = [string]$Infos.lien
             chemin_gta = [string]$Gta
             ajoutes    = $ajoutes.ToArray()
             remplaces  = $remplaces.ToArray()
@@ -874,7 +875,21 @@ function Install-PackDepuisArchive($Pack, [string]$Archive, [string]$FiveM, [str
     } else {
         Remove-CouchesAuDessusBase $FiveM
     }
-    Install-DepuisArchive @{ nom = [string]$Pack.nom; version = [string]$Pack.version; type = 'pack' } $Archive $FiveM $Temp 60
+    $id = $null; try { $id = Get-DriveId ([string]$Pack.lien) } catch { }
+    Install-DepuisArchive @{ nom = [string]$Pack.nom; version = [string]$Pack.version; type = 'pack'; lien = [string]$id } $Archive $FiveM $Temp 60
+}
+
+function Get-EtatPack($Pack, $Couches) {
+    # 'absent' : pas installé  |  'ajour' : installé, rien à faire  |  'maj' : une nouvelle version est en ligne
+    $c = @($Couches | Where-Object { $_.Etat.type -eq 'pack' -and $_.Etat.nom -eq $Pack.nom }) | Select-Object -Last 1
+    if (-not $c) { return 'absent' }
+    $e = $c.Etat
+    $id = $null; try { $id = Get-DriveId ([string]$Pack.lien) } catch { }
+    # Nouveau fichier sur Google Drive (lien changé dans packs.json)
+    if ($e.lien -and $id -and $e.lien -ne $id) { return 'maj' }
+    # Ou numéro de version changé dans packs.json (fichier remplacé sur Drive sans changer le lien)
+    if ($e.version -and $Pack.version -and [string]$e.version -ne [string]$Pack.version) { return 'maj' }
+    return 'ajour'
 }
 
 function Install-MiseAJour([string]$Fichier, [string]$FiveM) {
@@ -1850,8 +1865,18 @@ function Update-Installe {
     $i = $Script:IndexPack
     if ($i -ge 0 -and -not $Script:Occupe) {
         $p = $Script:Packs[$i]
-        $installe = @($couches | Where-Object { $_.Etat.type -eq 'pack' -and $_.Etat.nom -eq $p.nom }).Count -gt 0
-        $C.BtnInstaller.Content = if ($installe) { 'Réinstaller' } else { 'Installer' }
+        $etatPack = Get-EtatPack $p $couches
+        $C.BtnInstaller.Content = switch ($etatPack) {
+            'ajour' { 'Installé  ✓' }
+            'maj'   { 'Mettre à jour' }
+            default { 'Installer' }
+        }
+        # Gris quand il n'y a rien à faire (comme « Ouvrir » sur l'App Store), couleur de la marque sinon
+        if ($etatPack -eq 'ajour') {
+            $C.BtnInstaller.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+        } else {
+            $C.BtnInstaller.Background = $Script:BrosseAccent
+        }
     }
 }
 
@@ -2259,9 +2284,81 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         $C.Cote.IsHitTestVisible = $true
         $C.Pages.IsHitTestVisible = $true
         Update-Installe
+        Update-EtatsPacks
         foreach ($p in 'PageReglages', 'PageCache', 'PageSauvegardes') {
             if ($C[$p].Visibility -eq 'Visible') { Show-Page $p }
         }
+    }
+}
+
+# ---- Installation d'un pack (bouton, ou pop-up de mise à jour au lancement)
+
+function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
+    $C = $Script:C
+    if ($Index -lt 0) { return }
+    if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app avec « Modifier… ».'; return }
+    $p = $Script:Packs[$Index]
+    $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
+    $taille = if ($p.taille) { " ($($p.taille))" } else { '' }
+
+    if (-not $DejaConfirme) {
+        if ($etat -eq 'ajour') {
+            # Déjà installé et à jour : on évite de re-télécharger plusieurs Go pour rien
+            if (-not (Show-Alerte "« $($p.nom) » est déjà installé" "Ce pack est installé et à jour : inutile de le re-télécharger$taille. Réinstallez-le seulement s'il ne fonctionne plus correctement." $true 'Réinstaller quand même')) { return }
+        }
+        $propre = ($C.ChkPropre.Visibility -eq 'Visible') -and ($C.LignePropre.Visibility -eq 'Visible') -and [bool]$C.ChkPropre.IsChecked
+        if ($etat -eq 'maj') {
+            $titre = "Mettre à jour « $($p.nom) » ?"
+            $msg = "La nouvelle version$taille est téléchargée, puis remplace l'ancienne. Votre installation actuelle reste en place jusqu'à la fin du téléchargement."
+            $bouton = 'Mettre à jour'
+        } else {
+            $titre = "Installer « $($p.nom) » ?"
+            $msg = if ($propre) {
+                'Installation propre : vos anciens mods, ReShade et ENB seront mis de côté (pas supprimés), puis le pack sera installé. Tout reste restaurable depuis Sauvegardes.'
+            } else {
+                'Le pack installé par l''application sera remplacé. Vos autres fichiers restent en place et tout reste restaurable depuis Sauvegardes.'
+            }
+            $bouton = 'Installer'
+        }
+        if ($etat -ne 'ajour' -and -not (Show-Alerte $titre $msg $true $bouton)) { return }
+    } else {
+        $propre = ($C.ChkPropre.Visibility -eq 'Visible') -and [bool]$C.ChkPropre.IsChecked
+    }
+
+    $Script:PackEnCours = $p
+    $Script:PropreEnCours = $propre
+    $libelle = if ($etat -eq 'maj') { 'Mise à jour…' } else { 'Installation…' }
+    Invoke-Operation $C.BtnInstaller $libelle {
+        Install-Pack $Script:PackEnCours $Script:CheminFiveM $Script:PropreEnCours
+        Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
+        $null = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. Lancez FiveM pour en profiter. En cas de souci, passez par Sauvegardes."
+    }
+}
+
+function Update-EtatsPacks {
+    # Statut affiché sous chaque pack dans la barre latérale
+    if (-not $Script:ElementsPacks) { return }
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    for ($i = 0; $i -lt $Script:Packs.Count; $i++) {
+        $el = $Script:ElementsPacks[$i]
+        $el.Sous = $el.Base + $(switch (Get-EtatPack $Script:Packs[$i] $couches) { 'ajour' { '  ·  Installé ✓' } 'maj' { '  ·  Mise à jour' } default { '' } })
+    }
+    $Script:C.ListePacks.Items.Refresh()
+}
+
+function Invoke-VerifMajPacks {
+    # Au lancement : le pack installé a-t-il une nouvelle version en ligne ?
+    if (-not $Script:CheminFiveM) { return }
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    for ($i = 0; $i -lt $Script:Packs.Count; $i++) {
+        $p = $Script:Packs[$i]
+        if ((Get-EtatPack $p $couches) -ne 'maj') { continue }
+        $taille = if ($p.taille) { " ($($p.taille) à télécharger)" } else { '' }
+        if (Show-Alerte "Mise à jour de « $($p.nom) »" "Une nouvelle version du pack $($p.nom) est disponible$taille. Votre installation actuelle reste en place jusqu'à la fin du téléchargement." $true 'Mettre à jour') {
+            $Script:C.ListePacks.SelectedIndex = $i
+            Start-InstallPack $i $true
+        }
+        return   # un seul pack installé à la fois
     }
 }
 
@@ -2295,11 +2392,11 @@ function Invoke-VerifMiseAJour {
 
 $Script:EtapesTuto = @(
     @{ Cible = $null; Logo = $true; Titre = 'Bienvenue sur 7734'
-       Texte = 'Installez nos packs graphiques FiveM en un clic, sans toucher à un seul fichier. Ce petit tour vous montre l''essentiel en moins d''une minute.' },
+       Texte = 'Installez nos packs graphiques FiveM en un clic, sans toucher à un seul fichier. L''application s''ouvre en mode administrateur pour pouvoir modifier le dossier de GTA V. Ce petit tour vous montre l''essentiel en moins d''une minute.' },
     @{ Cible = 'packs'; Titre = 'Choisissez un pack'
        Texte = 'Cliquez sur un pack pour voir son aperçu, sa taille et ce qu''il contient.' },
     @{ Cible = 'installer'; Titre = 'Installez-le en un clic'
-       Texte = 'L''application télécharge le pack et place chaque fichier au bon endroit (FiveM et GTA V). Fermez FiveM avant. Si Windows demande l''autorisation administrateur, acceptez : c''est pour le dossier de GTA V.' },
+       Texte = 'L''application télécharge le pack et place chaque fichier au bon endroit (FiveM et GTA V). Pensez juste à fermer FiveM avant d''installer.' },
     @{ Cible = 'propre'; Titre = 'Installation propre'
        Texte = 'Laissez-la activée : vos anciens mods, ReShade et ENB sont mis de côté (jamais supprimés) pour éviter les mélanges entre packs.' },
     @{ Cible = 'outil0'; Titre = 'QuantV update'
@@ -2425,8 +2522,25 @@ function Start-Interface {
     if ($config.couleur -and $config.couleur -match '^#[0-9A-Fa-f]{6}$') { $accent = $config.couleur }
 
     $xaml = $Script:Xaml.Replace('__ACCENT__', $accent).Replace('__TITRE__', [Security.SecurityElement]::Escape($titre))
+    # Identité propre dans la barre des tâches (sinon la fenêtre apparaît avec l'icône de PowerShell)
+    $Script:BarreOk = $false
+    foreach ($d in (Join-Path $PSScriptRoot 'BarreDesTaches.dll'), (Join-Path $PSScriptRoot 'sortie\BarreDesTaches.dll')) {
+        if (-not $Script:BarreOk -and (Test-Path -LiteralPath $d)) {
+            try { Add-Type -Path $d; [BarreDesTaches]::DefinirIdentite('7734.PacksGFX'); $Script:BarreOk = $true } catch { }
+        }
+    }
+
     $win = [Windows.Markup.XamlReader]::Parse($xaml)
     $Script:Fenetre = $win
+    if ($Script:BarreOk) {
+        $win.Add_SourceInitialized({
+            try {
+                $h = (New-Object Windows.Interop.WindowInteropHelper($Script:Fenetre)).Handle
+                # Si l'utilisateur épingle l'app : c'est 7734.exe (et son icône) qui est épinglé, pas PowerShell
+                [BarreDesTaches]::ConfigurerFenetre($h, '7734.PacksGFX', $env:PACKGFX_EXE, '7734')
+            } catch { }
+        })
+    }
 
     $Script:C = @{}
     $noms = 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
@@ -2460,7 +2574,7 @@ function Start-Interface {
         # Chargé en mémoire (OnLoad) pour ne pas verrouiller logo.png
         try {
             $ico = New-Object Windows.Media.Imaging.BitmapImage
-            $ico.BeginInit(); $ico.CacheOption = 'OnLoad'; $ico.DecodePixelWidth = 64
+            $ico.BeginInit(); $ico.CacheOption = 'OnLoad'; $ico.DecodePixelWidth = 256
             $ico.UriSource = New-Object Uri($Script:FichierLogo); $ico.EndInit(); $ico.Freeze()
             $win.Icon = $ico
         } catch { }
@@ -2472,12 +2586,14 @@ function Start-Interface {
     $C.TxtSousTitre.Text = if ($Script:VersionApp) { "$sousTitre  ·  v$($Script:VersionApp)" } else { $sousTitre }
 
     # Listes de la barre latérale
-    $C.ListePacks.ItemsSource = @(foreach ($p in $Script:Packs) {
+    $Script:ElementsPacks = @(foreach ($p in $Script:Packs) {
         $morceaux = @()
         if ($p.version) { $morceaux += "Version $($p.version)" }
         if ($p.taille) { $morceaux += [string]$p.taille }
-        [pscustomobject]@{ Nom = [string]$p.nom; Sous = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' } }
+        $base = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' }
+        [pscustomobject]@{ Nom = [string]$p.nom; Base = $base; Sous = $base }
     })
+    $C.ListePacks.ItemsSource = $Script:ElementsPacks
     $Script:Outils = @(
         [pscustomobject]@{ Nom = 'QuantV update'; Icone = [string][char]0xE898; Page = 'PageImport' },
         [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages' },
@@ -2534,24 +2650,7 @@ function Start-Interface {
             else { $null = Show-Alerte 'Dossier invalide' 'Ce dossier ne ressemble pas à FiveM.app (il ne contient pas de dossier « citizen »).' }
         }
     })
-    $C.BtnInstaller.Add_Click({
-        $i = $Script:IndexPack
-        if ($i -lt 0) { return }
-        if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app avec « Modifier… ».'; return }
-        $p = $Script:Packs[$i]
-        $propre = ($Script:C.ChkPropre.Visibility -eq 'Visible') -and ($Script:C.LignePropre.Visibility -eq 'Visible') -and [bool]$Script:C.ChkPropre.IsChecked
-        $msg = if ($propre) {
-            'Installation propre : vos anciens mods, ReShade et ENB seront mis de côté (pas supprimés), puis le pack sera installé. Tout reste restaurable depuis Sauvegardes.'
-        } else {
-            'Le pack installé par l''application sera remplacé. Vos autres fichiers restent en place et tout reste restaurable depuis Sauvegardes.'
-        }
-        if (-not (Show-Alerte "Installer « $($p.nom) » ?" $msg $true 'Installer')) { return }
-        Invoke-Operation $Script:C.BtnInstaller 'Installation…' {
-            Install-Pack $p $Script:CheminFiveM $propre
-            Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
-            $null = Show-Alerte "C'est prêt" "« $($p.nom) » est installé. Lancez FiveM pour en profiter. En cas de souci, passez par Sauvegardes."
-        }
-    })
+    $C.BtnInstaller.Add_Click({ Start-InstallPack $Script:IndexPack $false })
 
     # ---- Page import
     $C.BtnChoisirFichier.Add_Click({
@@ -2662,16 +2761,27 @@ function Start-Interface {
     })
 
     # ---- Démarrage
-    if ($Script:Packs.Count -gt 0) { $C.ListePacks.SelectedIndex = 0 } else { Select-Outil 'PageImport' }
+    if ($Script:Packs.Count -gt 0) {
+        # On ouvre sur le pack installé s'il y en a un, sinon sur le premier
+        $couches = @(Get-Couches $Script:CheminFiveM)
+        $iInstalle = 0
+        for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if ((Get-EtatPack $Script:Packs[$i] $couches) -ne 'absent') { $iInstalle = $i } }
+        $C.ListePacks.SelectedIndex = $iInstalle
+    } else { Select-Outil 'PageImport' }
     Update-Installe
+    Update-EtatsPacks
 
     # Une fois la fenêtre dessinée : vérification des mises à jour, puis tutoriel au premier lancement
     $param = Get-Parametres
     $Script:TutoAFaire = -not ($param -and $param.tuto_vu)
     if (-not $Capture) {
         $win.Add_ContentRendered({
+            # 1. Nouvelle version de l'application ?  2. Nouvelle version du pack installé ?  3. Tutoriel (premier lancement)
             try { Invoke-VerifMiseAJour } catch { Write-Journal "Vérification des mises à jour impossible : $($_.Exception.Message)" }
             if ($Script:TutoAFaire -and $Script:Fenetre.IsVisible) { Start-Tuto }
+            elseif ($Script:Fenetre.IsVisible) {
+                try { Invoke-VerifMajPacks } catch { Write-Journal "Vérification des packs impossible : $($_.Exception.Message)" }
+            }
         })
     }
 

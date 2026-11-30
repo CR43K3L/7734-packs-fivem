@@ -303,6 +303,10 @@ function Start-Operation {
 }
 
 function Start-Interface {
+    # Icône propre dans la barre des tâches (sinon celle de PowerShell)
+    $dll = Join-Path $PSScriptRoot 'BarreDesTaches.dll'
+    if (Test-Path -LiteralPath $dll) { try { Add-Type -Path $dll; [BarreDesTaches]::DefinirIdentite('7734.Setup') } catch { } }
+
     $win = [Windows.Markup.XamlReader]::Parse($Script:Xaml)
     $Script:Fenetre = $win
     $Script:C = @{}
