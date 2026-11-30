@@ -67,6 +67,19 @@ public static class BarreDesTaches
         finally { Marshal.ReleaseComObject(ps); }
     }
 
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribut, ref int valeur, int taille);
+
+    // Coins arrondis et barre de titre sombre dessinés par Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = 33,
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20). Sans effet sur Windows 10, qui garde des coins droits.
+    public static void ArrondirFenetre(IntPtr hwnd)
+    {
+        int rond = 2;   // DWMWCP_ROUND
+        DwmSetWindowAttribute(hwnd, 33, ref rond, sizeof(int));
+        int sombre = 1;
+        DwmSetWindowAttribute(hwnd, 20, ref sombre, sizeof(int));
+    }
+
     static void Definir(IPropertyStore ps, uint pid, string valeur)
     {
         ClePropriete k = new ClePropriete(AppUserModel, pid);

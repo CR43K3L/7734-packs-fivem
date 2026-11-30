@@ -1328,8 +1328,9 @@ if ($ChargerSeulement) { return }
 $Script:Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="__TITRE__" Width="1636" Height="996"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" AllowsTransparency="False" Background="#1C1C1E"
         ResizeMode="CanMinimize" WindowStartupLocation="Manual"
         FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Ideal">
@@ -1633,10 +1634,12 @@ $Script:Xaml = @'
     </Style>
   </Window.Resources>
 
-  <Border x:Name="Cadre" Margin="18" CornerRadius="14" Background="{StaticResource Fond}" BorderBrush="#3A3A3C" BorderThickness="1">
-    <Border.Effect>
-      <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55" Color="Black"/>
-    </Border.Effect>
+  <!-- Fenêtre opaque : l'ombre et les coins arrondis sont dessinés par Windows (rendu accéléré par la carte graphique) -->
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0,0,0,1" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </shell:WindowChrome.WindowChrome>
+
+  <Border x:Name="Cadre" Background="{StaticResource Fond}">
     <Grid x:Name="Racine">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="270"/>
@@ -1644,7 +1647,7 @@ $Script:Xaml = @'
       </Grid.ColumnDefinitions>
 
       <!-- Barre latérale -->
-      <Border x:Name="Cote" Grid.Column="0" CornerRadius="13,0,0,13" BorderBrush="#26FFFFFF" BorderThickness="0,0,1,0">
+      <Border x:Name="Cote" Grid.Column="0" BorderBrush="#26FFFFFF" BorderThickness="0,0,1,0">
         <Border.Background>
           <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#1B1B1E" Offset="0"/>
@@ -1666,13 +1669,23 @@ $Script:Xaml = @'
             </Button>
           </Grid>
 
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,22,0,0">
-            <Border x:Name="LogoPetit" Width="50" Height="50" CornerRadius="12" Background="#2C2C2E"/>
-            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-              <TextBlock x:Name="TxtTitre" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-              <TextBlock x:Name="TxtSousTitre" FontSize="12" Foreground="{StaticResource Texte2}"/>
+          <Grid DockPanel.Dock="Top" Margin="4,22,0,0">
+            <StackPanel Orientation="Horizontal">
+              <Grid>
+                <Border x:Name="LogoPetit" Width="50" Height="50" CornerRadius="12" Background="#2C2C2E"/>
+                <!-- Décor de saison posé sur le logo (bonnet) -->
+                <Canvas x:Name="DecoLogo" IsHitTestVisible="False" Visibility="Collapsed"/>
+              </Grid>
+              <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtTitre" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                <TextBlock x:Name="TxtSousTitre" FontSize="12" Foreground="{StaticResource Texte2}"/>
+              </StackPanel>
             </StackPanel>
-          </StackPanel>
+            <!-- Petit sapin illuminé à droite du titre -->
+            <Canvas x:Name="DecoSapin" Width="44" Height="60" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-13,2,0" IsHitTestVisible="False" Visibility="Collapsed">
+              <Canvas.LayoutTransform><ScaleTransform ScaleX="0.78" ScaleY="0.78"/></Canvas.LayoutTransform>
+            </Canvas>
+          </Grid>
 
           <Grid DockPanel.Dock="Bottom">
             <Border x:Name="CarteInstalle" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11">
@@ -1761,7 +1774,11 @@ $Script:Xaml = @'
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <!-- Teinte de la couleur du pack affiché, en haut de la page -->
-        <Border x:Name="TeinteHaut" Grid.RowSpan="2" CornerRadius="0,13,13,0" IsHitTestVisible="False"/>
+        <Border x:Name="TeinteHaut" Grid.RowSpan="2" IsHitTestVisible="False"/>
+        <!-- Décor de saison (Noël) : neige derrière les pages et guirlande en haut, sans gêner les clics -->
+        <Canvas x:Name="Neige" Grid.RowSpan="2" IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed"/>
+        <Canvas x:Name="Congere" Grid.RowSpan="2" Height="70" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed"/>
+        <Canvas x:Name="Guirlande" Height="120" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"/>
 
         <Grid x:Name="Pages" Margin="0,40,0,0">
 
@@ -1855,7 +1872,7 @@ $Script:Xaml = @'
           <ScrollViewer x:Name="PagePack" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <!-- En-tête façon Apple Music : pochette, titre, infos et bouton sur un fond flou du visuel -->
-              <Border CornerRadius="22" Background="#2C2C2E" Margin="0,4,0,0">
+              <Border x:Name="CarteHero" CornerRadius="22" Background="#2C2C2E" Margin="0,4,0,0">
                 <Border.Effect>
                   <DropShadowEffect BlurRadius="40" ShadowDepth="12" Direction="270" Opacity="0.5" Color="Black"/>
                 </Border.Effect>
@@ -2210,7 +2227,7 @@ $Script:Xaml = @'
       </Grid>
 
       <!-- Alerte -->
-      <Border x:Name="Voile" Grid.ColumnSpan="2" CornerRadius="13" Background="#A6000000" Visibility="Collapsed">
+      <Border x:Name="Voile" Grid.ColumnSpan="2" Background="#A6000000" Visibility="Collapsed">
         <Border Width="340" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="22,24,22,20">
           <Border.Effect>
@@ -2241,6 +2258,14 @@ $Script:Xaml = @'
 
 function New-ImageBrush([string]$Chemin, [int]$Largeur = 0) {
     if (-not $Chemin -or -not (Test-Path -LiteralPath $Chemin)) { return $null }
+    # Image déjà décodée : réutilisée (changer de pack ne relit plus chaque image sur le disque)
+    if (-not $Script:CacheImages) { $Script:CacheImages = @{} }
+    $cle = "$Chemin|$Largeur|" + (Get-Item -LiteralPath $Chemin).LastWriteTimeUtc.Ticks
+    if ($Script:CacheImages.ContainsKey($cle)) {
+        $b = New-Object Windows.Media.ImageBrush($Script:CacheImages[$cle])
+        $b.Stretch = 'UniformToFill'
+        return $b
+    }
     try {
         $bi = New-Object Windows.Media.Imaging.BitmapImage
         $bi.BeginInit()
@@ -2250,6 +2275,7 @@ function New-ImageBrush([string]$Chemin, [int]$Largeur = 0) {
         $bi.UriSource = New-Object Uri($Chemin)
         $bi.EndInit()
         $bi.Freeze()
+        $Script:CacheImages[$cle] = $bi
         $b = New-Object Windows.Media.ImageBrush($bi)
         $b.Stretch = 'UniformToFill'
         return $b
@@ -3556,7 +3582,7 @@ function Update-PlacementTuto {
     $racine = $C.Racine
     $w = $racine.ActualWidth; $h = $racine.ActualHeight
     $cw = $C.TutoCarte.ActualWidth; $ch = $C.TutoCarte.ActualHeight
-    $rayon = if ($Script:Agrandi) { 0 } else { 13 }
+    $rayon = 0
     $exterieur = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $w, $h)), $rayon, $rayon)
 
     $elements = @(Get-ElementsCible $e.Cible | Where-Object { $_ -and $_.IsVisible })
@@ -3599,6 +3625,254 @@ function Update-PlacementTuto {
     $C.TutoCarte.Margin = New-Object Windows.Thickness($gauche, $haut, 0, 0)
 }
 
+# ---- Décor de Noël : du 1er décembre au 6 janvier, tout seul
+# Désactivable à distance sans nouvelle version : "decorations": false dans packs.json
+
+function Test-SaisonNoel {
+    if ($Script:Config -and $Script:Config.PSObject.Properties['decorations'] -and $Script:Config.decorations -eq $false) { return $false }
+    $d = Get-Date
+    return ($d.Month -eq 12) -or ($d.Month -eq 1 -and $d.Day -le 6)
+}
+
+function New-Pinceau([string]$Hex, [int]$Alpha = 255) {
+    $c = [Windows.Media.ColorConverter]::ConvertFromString($Hex)
+    $b = New-Object Windows.Media.SolidColorBrush([Windows.Media.Color]::FromArgb($Alpha, $c.R, $c.G, $c.B))
+    $b.Freeze()
+    return $b
+}
+
+function New-Halo([string]$Hex) {
+    # Lueur ronde en dégradé (bien moins coûteux qu'un effet d'ombre portée)
+    $c = [Windows.Media.ColorConverter]::ConvertFromString($Hex)
+    $g = New-Object Windows.Media.RadialGradientBrush
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(150, $c.R, $c.G, $c.B), 0)))
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0, $c.R, $c.G, $c.B), 1)))
+    $g.Freeze()
+    return $g
+}
+
+function Add-AnimDeco($Element, $Propriete, $Anim) {
+    # Animation pilotée par une horloge : on peut tout mettre en pause quand l'appli passe en arrière-plan
+    $Anim.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $horloge = $Anim.CreateClock()
+    $Element.ApplyAnimationClock($Propriete, $horloge)
+    $null = $Script:HorlogesDeco.Add($horloge)
+}
+
+function New-AnimDeco([double]$De, [double]$A, [double]$Secondes, [double]$Decalage = 0, [bool]$Retour = $true, [bool]$Doux = $true) {
+    $an = New-Object Windows.Media.Animation.DoubleAnimation($De, $A, [TimeSpan]::FromSeconds($Secondes))
+    $an.AutoReverse = $Retour
+    if ($Doux) { $e = New-Object Windows.Media.Animation.SineEase; $e.EasingMode = 'EaseInOut'; $an.EasingFunction = $e }
+    $an.BeginTime = [TimeSpan]::FromSeconds(-$Decalage)
+    return $an
+}
+
+function Start-DecoNoel {
+    $C = $Script:C
+    $Script:HorlogesDeco = New-Object Collections.ArrayList
+    $aleat = New-Object Random
+    # Taille de la zone de contenu (taille de référence si la mise en page n'est pas encore faite)
+    $l = $C.Neige.ActualWidth; $h = $C.Neige.ActualHeight
+    if ($l -le 0 -or $h -le 0) { $l = $Script:LargeurRef - 270; $h = $Script:HauteurRef }
+    $couleurs = '#FF453A', '#FFD60A', '#30D158', '#64D2FF', '#FF9F0A', '#BF5AF2'
+    $blanc = New-Pinceau '#FFFFFF'
+
+    # ---- Neige : points doux + vrais flocons qui tournent
+    $flocon = New-Object Windows.Media.RadialGradientBrush
+    $flocon.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(255, 255, 255, 255), 0)))
+    $flocon.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(170, 255, 255, 255), 0.45)))
+    $flocon.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0, 255, 255, 255), 1)))
+    $flocon.Freeze()
+    for ($i = 0; $i -lt 120; $i++) {
+        $cristal = ($i % 8 -eq 0)
+        if ($cristal) {
+            $el = New-Object Windows.Controls.TextBlock
+            $el.Text = [string][char]0x2744
+            $el.FontFamily = New-Object Windows.Media.FontFamily('Segoe UI Symbol')
+            $t = 12 + $aleat.NextDouble() * 12
+            $el.FontSize = $t; $el.Foreground = $blanc
+            $el.RenderTransformOrigin = New-Object Windows.Point(0.5, 0.5)
+        } else {
+            $el = New-Object Windows.Shapes.Ellipse
+            $t = 3 + $aleat.NextDouble() * 5
+            $el.Width = $t; $el.Height = $t; $el.Fill = $flocon
+        }
+        $el.Opacity = if ($cristal) { 0.35 + $aleat.NextDouble() * 0.35 } else { 0.3 + $aleat.NextDouble() * 0.55 }
+        [Windows.Controls.Canvas]::SetLeft($el, $aleat.NextDouble() * $l)
+        $groupe = New-Object Windows.Media.TransformGroup
+        $rot = New-Object Windows.Media.RotateTransform
+        $tt = New-Object Windows.Media.TranslateTransform
+        $groupe.Children.Add($rot); $groupe.Children.Add($tt)
+        $el.RenderTransform = $groupe
+        $null = $C.Neige.Children.Add($el)
+        $vitesse = if ($cristal) { 7 } else { $t }
+        $duree = 26 - $vitesse * 2.4 + $aleat.NextDouble() * 6
+        Add-AnimDeco $tt ([Windows.Media.TranslateTransform]::YProperty) (New-AnimDeco -30 ($h + 30) $duree ($aleat.NextDouble() * $duree) $false $false)
+        $amp = 8 + $aleat.NextDouble() * 18
+        Add-AnimDeco $tt ([Windows.Media.TranslateTransform]::XProperty) (New-AnimDeco (-$amp) $amp (2.5 + $aleat.NextDouble() * 3) ($aleat.NextDouble() * 5))
+        if ($cristal) { Add-AnimDeco $rot ([Windows.Media.RotateTransform]::AngleProperty) (New-AnimDeco 0 360 (8 + $aleat.NextDouble() * 8) ($aleat.NextDouble() * 8) $false $false) }
+    }
+    $C.Neige.Visibility = 'Visible'
+
+    # ---- Congère : neige accumulée en bas, en deux couches
+    foreach ($couche in @(@{ Haut = 46; Alpha = 70; Pas = 140 }, @{ Haut = 30; Alpha = 235; Pas = 95 })) {
+        $fig = New-Object Windows.Media.PathFigure
+        $fig.StartPoint = New-Object Windows.Point(0, 70)
+        $fig.IsClosed = $true
+        $x = 0.0
+        $y0 = 70 - $couche.Haut
+        $fig.Segments.Add((New-Object Windows.Media.LineSegment((New-Object Windows.Point(0, $y0)), $true)))
+        while ($x -lt $l) {
+            $pas = $couche.Pas * (0.7 + $aleat.NextDouble() * 0.6)
+            $bosse = $y0 - 4 - $aleat.NextDouble() * 12
+            $fig.Segments.Add((New-Object Windows.Media.QuadraticBezierSegment((New-Object Windows.Point(($x + $pas / 2), $bosse)), (New-Object Windows.Point(($x + $pas), ($y0 + $aleat.NextDouble() * 6))), $true)))
+            $x += $pas
+        }
+        $fig.Segments.Add((New-Object Windows.Media.LineSegment((New-Object Windows.Point($l, 70)), $true)))
+        $geo = New-Object Windows.Media.PathGeometry
+        $geo.Figures.Add($fig)
+        $tas = New-Object Windows.Shapes.Path
+        $tas.Data = $geo
+        $deg = New-Object Windows.Media.LinearGradientBrush
+        $deg.StartPoint = New-Object Windows.Point(0, 0); $deg.EndPoint = New-Object Windows.Point(0, 1)
+        $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb($couche.Alpha, 255, 255, 255), 0)))
+        $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb($couche.Alpha, 200, 220, 240), 1)))
+        $deg.Freeze()
+        $tas.Fill = $deg
+        $null = $C.Congere.Children.Add($tas)
+    }
+    $C.Congere.Visibility = 'Visible'
+
+    # ---- Guirlande : fil, ampoules qui scintillent (lueur en dégradé), boules suspendues qui se balancent
+    $portee = 180
+    $courbe = { param($x) 5 + 13 * [Math]::Sin([Math]::PI * ($x % $portee) / $portee) }
+    $points = New-Object Windows.Media.PointCollection
+    for ($x = 0; $x -le $l; $x += 6) { $points.Add((New-Object Windows.Point($x, (& $courbe $x)))) }
+    $fil = New-Object Windows.Shapes.Polyline
+    $fil.Points = $points; $fil.Stroke = New-Pinceau '#2E5A3A' 200; $fil.StrokeThickness = 1.8
+    $null = $C.Guirlande.Children.Add($fil)
+    $n = 0
+    for ($x = 18; $x -lt $l - 10; $x += 26) {
+        $y = & $courbe $x
+        $hex = $couleurs[$n % $couleurs.Count]
+        $halo = New-Object Windows.Shapes.Ellipse
+        $halo.Width = 26; $halo.Height = 26; $halo.Fill = New-Halo $hex
+        [Windows.Controls.Canvas]::SetLeft($halo, $x - 13); [Windows.Controls.Canvas]::SetTop($halo, $y - 5)
+        $culot = New-Object Windows.Shapes.Rectangle
+        $culot.Width = 4; $culot.Height = 3; $culot.Fill = New-Pinceau '#5A5A60'
+        [Windows.Controls.Canvas]::SetLeft($culot, $x - 2); [Windows.Controls.Canvas]::SetTop($culot, $y)
+        $ampoule = New-Object Windows.Shapes.Ellipse
+        $ampoule.Width = 7; $ampoule.Height = 10; $ampoule.Fill = New-Pinceau $hex
+        [Windows.Controls.Canvas]::SetLeft($ampoule, $x - 3.5); [Windows.Controls.Canvas]::SetTop($ampoule, $y + 2)
+        foreach ($el in $halo, $culot, $ampoule) { $null = $C.Guirlande.Children.Add($el) }
+        $duree = 0.7 + $aleat.NextDouble() * 1.3; $dec = $aleat.NextDouble() * 2
+        Add-AnimDeco $ampoule ([Windows.UIElement]::OpacityProperty) (New-AnimDeco 1.0 0.35 $duree $dec)
+        Add-AnimDeco $halo ([Windows.UIElement]::OpacityProperty) (New-AnimDeco 1.0 0.1 $duree $dec)
+        $n++
+    }
+    # Boules suspendues au creux de chaque arc
+    $m = 0
+    for ($x = $portee / 2; $x -lt $l; $x += $portee) {
+        $hex = $couleurs[($m * 2) % $couleurs.Count]
+        $long = 14 + ($m % 3) * 10
+        $boule = New-Object Windows.Controls.Canvas
+        [Windows.Controls.Canvas]::SetLeft($boule, $x); [Windows.Controls.Canvas]::SetTop($boule, (& $courbe $x))
+        $ficelle = New-Object Windows.Shapes.Line
+        $ficelle.X1 = 0; $ficelle.Y1 = 0; $ficelle.X2 = 0; $ficelle.Y2 = $long; $ficelle.Stroke = New-Pinceau '#C8A86A' 200; $ficelle.StrokeThickness = 1
+        $attache = New-Object Windows.Shapes.Rectangle
+        $attache.Width = 6; $attache.Height = 4; $attache.Fill = New-Pinceau '#D4AF37'
+        [Windows.Controls.Canvas]::SetLeft($attache, -3); [Windows.Controls.Canvas]::SetTop($attache, $long)
+        $corps = New-Object Windows.Shapes.Ellipse
+        $corps.Width = 18; $corps.Height = 18
+        $rg = New-Object Windows.Media.RadialGradientBrush
+        $rg.GradientOrigin = New-Object Windows.Point(0.35, 0.3)
+        $cc = [Windows.Media.ColorConverter]::ConvertFromString($hex)
+        $rg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Colors]::White, 0)))
+        $rg.GradientStops.Add((New-Object Windows.Media.GradientStop($cc, 0.35)))
+        $rg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromRgb([byte]($cc.R * 0.45), [byte]($cc.G * 0.45), [byte]($cc.B * 0.45)), 1)))
+        $rg.Freeze()
+        $corps.Fill = $rg
+        [Windows.Controls.Canvas]::SetLeft($corps, -9); [Windows.Controls.Canvas]::SetTop($corps, $long + 3)
+        foreach ($el in $ficelle, $attache, $corps) { $null = $boule.Children.Add($el) }
+        $balancier = New-Object Windows.Media.RotateTransform
+        $boule.RenderTransform = $balancier
+        $null = $C.Guirlande.Children.Add($boule)
+        Add-AnimDeco $balancier ([Windows.Media.RotateTransform]::AngleProperty) (New-AnimDeco -7 7 (1.6 + $aleat.NextDouble()) ($aleat.NextDouble() * 2))
+        $m++
+    }
+    $C.Guirlande.Visibility = 'Visible'
+
+    # ---- Sapin illuminé à droite du titre
+    $s = $C.DecoSapin
+    $vert = New-Object Windows.Media.LinearGradientBrush
+    $vert.StartPoint = New-Object Windows.Point(0, 0); $vert.EndPoint = New-Object Windows.Point(1, 1)
+    $vert.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.ColorConverter]::ConvertFromString('#34C759'), 0)))
+    $vert.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.ColorConverter]::ConvertFromString('#0F5A2A'), 1)))
+    $vert.Freeze()
+    $tronc = New-Object Windows.Shapes.Rectangle
+    $tronc.Width = 6; $tronc.Height = 7; $tronc.Fill = New-Pinceau '#7A4A26'
+    [Windows.Controls.Canvas]::SetLeft($tronc, 19); [Windows.Controls.Canvas]::SetTop($tronc, 52)
+    $null = $s.Children.Add($tronc)
+    foreach ($etage in @(@{ Haut = 26; Bas = 53; Demi = 20 }, @{ Haut = 16; Bas = 41; Demi = 16 }, @{ Haut = 7; Bas = 29; Demi = 12 })) {
+        $tri = New-Object Windows.Shapes.Polygon
+        $tri.Points = New-Object Windows.Media.PointCollection
+        foreach ($pt in @((22, $etage.Haut), ((22 + $etage.Demi), $etage.Bas), ((22 - $etage.Demi), $etage.Bas))) { $tri.Points.Add((New-Object Windows.Point($pt[0], $pt[1]))) }
+        $tri.Fill = $vert
+        $null = $s.Children.Add($tri)
+    }
+    $etoile = New-Object Windows.Controls.TextBlock
+    $etoile.Text = [string][char]0x2605; $etoile.FontSize = 14; $etoile.Foreground = New-Pinceau '#FFD60A'
+    $etoile.RenderTransformOrigin = New-Object Windows.Point(0.5, 0.5)
+    $pulse = New-Object Windows.Media.ScaleTransform
+    $etoile.RenderTransform = $pulse
+    [Windows.Controls.Canvas]::SetLeft($etoile, 16); [Windows.Controls.Canvas]::SetTop($etoile, -5)
+    $haloEtoile = New-Object Windows.Shapes.Ellipse
+    $haloEtoile.Width = 30; $haloEtoile.Height = 30; $haloEtoile.Fill = New-Halo '#FFD60A'
+    [Windows.Controls.Canvas]::SetLeft($haloEtoile, 7); [Windows.Controls.Canvas]::SetTop($haloEtoile, -9)
+    $null = $s.Children.Add($haloEtoile); $null = $s.Children.Add($etoile)
+    Add-AnimDeco $pulse ([Windows.Media.ScaleTransform]::ScaleXProperty) (New-AnimDeco 0.85 1.15 1.2)
+    Add-AnimDeco $pulse ([Windows.Media.ScaleTransform]::ScaleYProperty) (New-AnimDeco 0.85 1.15 1.2)
+    Add-AnimDeco $haloEtoile ([Windows.UIElement]::OpacityProperty) (New-AnimDeco 1 0.3 1.2)
+    $k = 0
+    foreach ($b in @((16, 22), (27, 25), (12, 34), (24, 36), (33, 38), (9, 47), (20, 47), (31, 48), (38, 49))) {
+        $lum = New-Object Windows.Shapes.Ellipse
+        $lum.Width = 4.5; $lum.Height = 4.5; $lum.Fill = New-Pinceau $couleurs[$k % $couleurs.Count]
+        [Windows.Controls.Canvas]::SetLeft($lum, $b[0] - 2); [Windows.Controls.Canvas]::SetTop($lum, $b[1] - 2)
+        $null = $s.Children.Add($lum)
+        Add-AnimDeco $lum ([Windows.UIElement]::OpacityProperty) (New-AnimDeco 1 0.25 (0.6 + $aleat.NextDouble()) ($aleat.NextDouble() * 2))
+        $k++
+    }
+    $s.Visibility = 'Visible'
+
+    # ---- Bonnet de Père Noël sur le logo
+    $d = $C.DecoLogo
+    $bonnet = New-Object Windows.Shapes.Path
+    $bonnet.Data = [Windows.Media.Geometry]::Parse('M 0,14 C 4,2 16,-4 26,2 C 32,6 36,12 40,20 L 34,18 C 30,12 24,10 18,12 C 12,14 6,16 0,14 Z')
+    $rouge = New-Object Windows.Media.LinearGradientBrush
+    $rouge.StartPoint = New-Object Windows.Point(0, 0); $rouge.EndPoint = New-Object Windows.Point(1, 1)
+    $rouge.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.ColorConverter]::ConvertFromString('#FF3B30'), 0)))
+    $rouge.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.ColorConverter]::ConvertFromString('#B3131B'), 1)))
+    $rouge.Freeze()
+    $bonnet.Fill = $rouge
+    $bord = New-Object Windows.Shapes.Rectangle
+    $bord.Width = 30; $bord.Height = 7; $bord.RadiusX = 3.5; $bord.RadiusY = 3.5; $bord.Fill = $blanc
+    $bord.RenderTransform = New-Object Windows.Media.RotateTransform(-18)
+    $pompon = New-Object Windows.Shapes.Ellipse
+    $pompon.Width = 9; $pompon.Height = 9; $pompon.Fill = $blanc
+    $chapeau = New-Object Windows.Controls.Canvas
+    $chapeau.Children.Add($bonnet) | Out-Null
+    [Windows.Controls.Canvas]::SetLeft($bord, -2); [Windows.Controls.Canvas]::SetTop($bord, 14); $chapeau.Children.Add($bord) | Out-Null
+    [Windows.Controls.Canvas]::SetLeft($pompon, 35); [Windows.Controls.Canvas]::SetTop($pompon, 16); $chapeau.Children.Add($pompon) | Out-Null
+    [Windows.Controls.Canvas]::SetLeft($chapeau, 14); [Windows.Controls.Canvas]::SetTop($chapeau, -12)
+    $chapeau.RenderTransform = New-Object Windows.Media.RotateTransform(12)
+    $null = $d.Children.Add($chapeau)
+    $d.Visibility = 'Visible'
+
+    # Pause quand l'appli n'est pas au premier plan : aucun coût pendant que tu joues
+    $Script:Fenetre.Add_Deactivated({ foreach ($hz in $Script:HorlogesDeco) { $hz.Controller.Pause() } })
+    $Script:Fenetre.Add_Activated({ foreach ($hz in $Script:HorlogesDeco) { $hz.Controller.Resume() } })
+}
+
 # ---- Taille de la fenêtre : fixe, calée sur la résolution de l'écran
 #
 # L'interface est dessinée une seule fois pour 1600 x 960 (taille de référence), puis agrandie d'un bloc :
@@ -3606,7 +3880,7 @@ function Update-PlacementTuto {
 # Même mise en page partout : rien ne se décale, le tutoriel tombe toujours au même endroit.
 $Script:LargeurRef = 1600
 $Script:HauteurRef = 960
-$Script:MargeOmbre = 18
+$Script:MargeOmbre = 0
 
 function Get-FormatEcran([int]$HauteurForcee = 0) {
     $ecran = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position)
@@ -3670,11 +3944,13 @@ function Start-Interface {
                 # Si l'utilisateur épingle l'app : c'est 7734.exe (et son icône) qui est épinglé, pas PowerShell
                 [BarreDesTaches]::ConfigurerFenetre($h, '7734.PacksGFX', $env:PACKGFX_EXE, '7734')
             } catch { }
+            # Coins arrondis par Windows 11 (fenêtre opaque, rendu accéléré : bien plus fluide qu'une fenêtre transparente)
+            try { [BarreDesTaches]::ArrondirFenetre((New-Object Windows.Interop.WindowInteropHelper($Script:Fenetre)).Handle) } catch { }
         })
     }
 
     $Script:C = @{}
-    $noms = 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
@@ -3839,6 +4115,9 @@ function Start-Interface {
     $C.BtnReduire.Add_Click({ $Script:Fenetre.WindowState = 'Minimized' })
     $win.Add_Closing({ param($s, $e) if ($Script:Occupe) { $e.Cancel = $true } })
     Set-TailleFenetre $Script:FormatEcran
+    # Cartes avec fond flou et ombre : rendues une fois puis gardées en image (pas recalculées à chaque flocon qui passe)
+    foreach ($carte in $C.CarteHero, $C.CarteMois, $C.CarteProchain) { if ($carte) { $carte.CacheMode = New-Object Windows.Media.BitmapCache([Math]::Max(1.0, $Script:FormatEcran.Reel)) } }
+    if (Test-SaisonNoel) { $win.Add_ContentRendered({ try { Start-DecoNoel } catch { $Script:ErreurDeco = $_.Exception.Message } }) }
 
     $C.AlerteOui.Add_Click({ $Script:ReponseAlerte = $true;  if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
     $C.AlerteNon.Add_Click({ $Script:ReponseAlerte = $false; if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })

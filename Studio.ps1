@@ -679,6 +679,16 @@ $Script:Xaml = @'
             <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
             <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais). Le bouton « Rejoindre le Discord » apparaît dans l'onglet Communauté."/>
 
+            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12" Margin="0,22,0,0">
+              <Grid>
+                <StackPanel>
+                  <TextBlock Text="Décorations de Noël" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                  <TextBlock Text="Neige et guirlande dans l'appli, du 1er décembre au 6 janvier. Coupez-les ici puis Publier : effet chez les joueurs au prochain lancement." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,60,0"/>
+                </StackPanel>
+                <CheckBox x:Name="ChkDecorations" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+
             <TextBlock Text="NOUVELLE VERSION DE L'APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
             <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
               <StackPanel>
@@ -1258,7 +1268,7 @@ function Start-Studio {
             'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
             'BtnCreerForm', 'TxtLienForm', 'BtnLireForm', 'TxtFormInfo', 'TxtLienCsv', 'BtnTesterCsv', 'TxtCsvInfo',
-            'PageReglages', 'TxtDiscord', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
+            'PageReglages', 'TxtDiscord', 'ChkDecorations', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
             'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
@@ -1436,6 +1446,9 @@ function Start-Studio {
     # Réglages
     $C.TxtDiscord.Text = [string]$Script:Cfg.discord
     $C.TxtDiscord.Add_TextChanged({ if (-not $Script:Chargement) { Set-Prop $Script:Cfg 'discord' $Script:S.TxtDiscord.Text.Trim(); Set-Modifie } })
+    # Absent ou vrai = décorations actives pendant les fêtes ; faux = coupées
+    $C.ChkDecorations.IsChecked = -not ($Script:Cfg.PSObject.Properties['decorations'] -and $Script:Cfg.decorations -eq $false)
+    $C.ChkDecorations.Add_Click({ Set-Prop $Script:Cfg 'decorations' ([bool]$Script:S.ChkDecorations.IsChecked); Set-Modifie })
     $version = (Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
     $C.TxtVersionActuelle.Text = "Version actuelle : $version"
     $v = [version]$version
