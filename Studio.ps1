@@ -460,24 +460,16 @@ $Script:Xaml = @'
                 </Grid>
               </Border>
               <TextBlock Text="Images" Style="{StaticResource Etiquette}"/>
-              <UniformGrid Columns="3">
-                <StackPanel Margin="0,0,10,0">
-                  <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
-                  <TextBlock Text="Couverture (carrée)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
-                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
-                </StackPanel>
-                <StackPanel Margin="5,0,5,0">
-                  <Border x:Name="ImgAvant" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
-                  <TextBlock Text="Avant (capture en jeu)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
-                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnAvant" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnAvantX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
-                </StackPanel>
-                <StackPanel Margin="10,0,0,0">
-                  <Border x:Name="ImgApres" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
-                  <TextBlock Text="Après (même endroit)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
-                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnApres" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnApresX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
-                </StackPanel>
-              </UniformGrid>
-              <TextBlock Style="{StaticResource Aide}" Text="Avant / après : deux captures prises au même endroit, sans puis avec le pack. Le comparateur n'apparaît que si les deux sont là."/>
+              <StackPanel Width="190" HorizontalAlignment="Left">
+                <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
+                <TextBlock Text="Couverture (carrée)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
+                <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+              </StackPanel>
+
+              <TextBlock Text="Comparaisons avant / après" Style="{StaticResource Etiquette}"/>
+              <StackPanel x:Name="CompS"/>
+              <Button x:Name="BtnCompAjouter" Style="{StaticResource Secondaire}" Content="+ Ajouter une comparaison" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+              <TextBlock Style="{StaticResource Aide}" Text="Chaque comparaison = deux captures prises au même endroit, sans puis avec le pack. Avec plusieurs, les joueurs passent de l'une à l'autre avec des onglets. Cliquez sur une image pour la remplacer."/>
 
               <TextBlock Text="Galerie (captures en jeu)" Style="{StaticResource Etiquette}"/>
               <WrapPanel x:Name="GalerieS"/>
@@ -787,8 +779,7 @@ function Show-PackForm {
     $C.ChkGta.IsChecked = [bool]$p.dossier_gta
     $C.TxtVerif.Text = 'Collez le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule.'
     Set-Image $C.ImgCouv ([string]$p.image)
-    Set-Image $C.ImgAvant ([string]$p.avant)
-    Set-Image $C.ImgApres ([string]$p.apres)
+    Show-ComparaisonsStudio
     foreach ($rb in $C.SegPerf.Children) { $rb.IsChecked = ([string]$rb.Tag -eq ([string]$p.performance).ToLower()) }
     $C.TxtCouleur.Text = [string]$p.couleur
     Update-ApercuCouleur
@@ -949,6 +940,156 @@ function Add-CapturesGalerie {
     }
     Set-ChampPack 'galerie' @($liste.ToArray())
     Show-GalerieStudio
+}
+
+# ---- Comparaisons avant / après (plusieurs par pack)
+
+function Get-ComparaisonsStudio($Pack) {
+    $liste = New-Object Collections.ArrayList
+    foreach ($c in @($Pack.comparaisons | Where-Object { $_ })) {
+        $null = $liste.Add([pscustomobject]@{ titre = [string]$c.titre; avant = [string]$c.avant; apres = [string]$c.apres })
+    }
+    # Ancien format : une seule paire avant / apres
+    if ($liste.Count -eq 0 -and ($Pack.avant -or $Pack.apres)) {
+        $null = $liste.Add([pscustomobject]@{ titre = ''; avant = [string]$Pack.avant; apres = [string]$Pack.apres })
+    }
+    return , $liste
+}
+
+function Save-ComparaisonsStudio($Liste) {
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p -or $Script:Chargement) { return }
+    $tab = @($Liste | ForEach-Object { [pscustomobject]@{ titre = [string]$_.titre; avant = [string]$_.avant; apres = [string]$_.apres } })
+    Set-Prop $p 'comparaisons' $tab
+    # La première paire reste aussi dans avant / apres pour les joueurs qui ont encore une ancienne version de l'appli
+    $premiere = $tab | Where-Object { $_.avant -and $_.apres } | Select-Object -First 1
+    Set-Prop $p 'avant' $(if ($premiere) { $premiere.avant } else { '' })
+    Set-Prop $p 'apres' $(if ($premiere) { $premiere.apres } else { '' })
+    Set-Modifie
+}
+
+function Copy-ImageStudio([string]$Source, [string]$Prefixe) {
+    $ext = [IO.Path]::GetExtension($Source).ToLower()
+    $n = 1
+    do { $nom = "$Prefixe-$n$ext"; $n++ } while (Test-Path (Join-Path $PSScriptRoot "images\$nom"))
+    [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'images')) | Out-Null
+    Copy-Item -LiteralPath $Source -Destination (Join-Path $PSScriptRoot "images\$nom")
+    return (Get-UrlImage $nom)
+}
+
+function Select-FichierImage([string]$Titre) {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = $Titre
+    $dlg.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'
+    if (-not $dlg.ShowDialog($Script:Fenetre)) { return $null }
+    return $dlg.FileName
+}
+
+function New-VignetteComparaison([string]$Url, [string]$Libelle, [string]$Tag) {
+    $g = New-Object Windows.Controls.Grid
+    $g.Width = 128; $g.Height = 72; $g.Cursor = 'Hand'; $g.Tag = $Tag
+    $g.ToolTip = 'Cliquer pour remplacer'
+    $b = New-Object Windows.Controls.Border
+    $b.CornerRadius = 8
+    $chemin = Get-CheminImageLocal $Url
+    $b.Background = if ($chemin) { New-ImageBrush $chemin 260 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
+    $pastille = New-Object Windows.Controls.Border
+    $pastille.CornerRadius = 5; $pastille.Padding = New-Object Windows.Thickness(6, 2, 6, 2)
+    $pastille.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#B3000000'))
+    $pastille.HorizontalAlignment = 'Left'; $pastille.VerticalAlignment = 'Bottom'; $pastille.Margin = New-Object Windows.Thickness(5)
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $Libelle; $t.FontSize = 9.5; $t.FontWeight = 'Bold'; $t.Foreground = [Windows.Media.Brushes]::White
+    $pastille.Child = $t
+    $null = $g.Children.Add($b); $null = $g.Children.Add($pastille)
+    # MouseLeftButtonDown (et Handled) : sinon la fenêtre démarre un déplacement et le clic est perdu
+    $g.Add_MouseLeftButtonDown({
+        param($s, $e)
+        $e.Handled = $true
+        $i, $cote = ([string]$s.Tag).Split('|')
+        $p = $Script:S.LstPacks.SelectedItem
+        $f = Select-FichierImage $(if ($cote -eq 'avant') { 'Capture AVANT (sans le pack)' } else { 'Capture APRÈS (avec le pack, même endroit)' })
+        if (-not $f) { return }
+        $liste = Get-ComparaisonsStudio $p
+        $liste[[int]$i].$cote = Copy-ImageStudio $f ((Get-Slug ([string]$p.nom)) + "-$cote")
+        Save-ComparaisonsStudio $liste
+        Show-ComparaisonsStudio
+    })
+    return $g
+}
+
+function Show-ComparaisonsStudio {
+    $C = $Script:S
+    $C.CompS.Children.Clear()
+    $p = $C.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $liste = Get-ComparaisonsStudio $p
+    for ($i = 0; $i -lt $liste.Count; $i++) {
+        $scene = $liste[$i]
+        $carte = New-Object Windows.Controls.Border
+        $carte.CornerRadius = 10; $carte.Padding = New-Object Windows.Thickness(8); $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 8)
+        $carte.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E'))
+        $g = New-Object Windows.Controls.Grid
+        foreach ($w in '128', '8', '128', '12', '*', 'Auto') {
+            $cd = New-Object Windows.Controls.ColumnDefinition
+            $cd.Width = (New-Object Windows.GridLengthConverter).ConvertFromString($w)
+            $g.ColumnDefinitions.Add($cd)
+        }
+        $va = New-VignetteComparaison $scene.avant 'AVANT' "$i|avant"
+        $vp = New-VignetteComparaison $scene.apres 'APRÈS' "$i|apres"
+        [Windows.Controls.Grid]::SetColumn($vp, 2)
+
+        $infos = New-Object Windows.Controls.StackPanel
+        $infos.VerticalAlignment = 'Center'
+        [Windows.Controls.Grid]::SetColumn($infos, 4)
+        $tb = New-Object Windows.Controls.TextBox
+        $tb.Style = $Script:Fenetre.FindResource('Champ')
+        $tb.Text = $scene.titre
+        $tb.Tag = $i
+        $tb.ToolTip = 'Nom de la scène (ex : Plage de jour)'
+        $tb.Add_TextChanged({
+            param($s, $e)
+            $liste = Get-ComparaisonsStudio $Script:S.LstPacks.SelectedItem
+            $liste[[int]$s.Tag].titre = $s.Text
+            Save-ComparaisonsStudio $liste
+        })
+        $aide = New-Object Windows.Controls.TextBlock
+        $aide.FontSize = 11; $aide.Margin = New-Object Windows.Thickness(2, 4, 0, 0)
+        $aide.Foreground = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#98989F'))
+        $aide.Text = if (-not ($scene.avant -and $scene.apres)) { 'Il manque une des deux captures : cette comparaison est masquée.' } else { "Nom de l'onglet (vide = « Scène $($i + 1) »)" }
+        $null = $infos.Children.Add($tb); $null = $infos.Children.Add($aide)
+
+        $x = New-Object Windows.Controls.Button
+        $x.Style = $Script:Fenetre.FindResource('Icone')
+        $x.Content = [string][char]0xE711
+        $x.FontSize = 10; $x.VerticalAlignment = 'Top'; $x.Margin = New-Object Windows.Thickness(6, 0, 0, 0)
+        $x.ToolTip = 'Retirer cette comparaison'
+        $x.Tag = $i
+        [Windows.Controls.Grid]::SetColumn($x, 5)
+        $x.Add_Click({
+            param($s, $e)
+            $liste = Get-ComparaisonsStudio $Script:S.LstPacks.SelectedItem
+            $liste.RemoveAt([int]$s.Tag)
+            Save-ComparaisonsStudio $liste
+            Show-ComparaisonsStudio
+        })
+        foreach ($el in $va, $vp, $infos, $x) { $null = $g.Children.Add($el) }
+        $carte.Child = $g
+        $null = $C.CompS.Children.Add($carte)
+    }
+}
+
+function Add-ComparaisonStudio {
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $avant = Select-FichierImage '1/2 : capture AVANT (sans le pack)'
+    if (-not $avant) { return }
+    $apres = Select-FichierImage '2/2 : capture APRÈS (avec le pack, même endroit)'
+    if (-not $apres) { return }
+    $base = Get-Slug ([string]$p.nom)
+    $liste = Get-ComparaisonsStudio $p
+    $null = $liste.Add([pscustomobject]@{ titre = ''; avant = (Copy-ImageStudio $avant "$base-avant"); apres = (Copy-ImageStudio $apres "$base-apres") })
+    Save-ComparaisonsStudio $liste
+    Show-ComparaisonsStudio
 }
 
 # ---- À la une
@@ -1112,8 +1253,7 @@ function Start-Studio {
     $Script:S = @{}
     $noms = 'BtnFermer', 'BtnReduire', 'Logo', 'PointEtat', 'TxtEtat', 'TxtEtatSous', 'BtnPublier', 'Nav',
             'PagePacks', 'BtnPackAjouter', 'BtnPackHaut', 'BtnPackBas', 'BtnPackSuppr', 'LstPacks', 'FormPack', 'TxtNom', 'TxtDescription',
-            'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'ImgAvant',
-            'BtnAvant', 'BtnAvantX', 'ImgApres', 'BtnApres', 'BtnApresX',
+            'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'CompS', 'BtnCompAjouter',
             'PageActus', 'BtnActuAjouter', 'BtnActuHaut', 'BtnActuBas', 'BtnActuSuppr', 'LstActus', 'FormActu', 'TxtActuTitre',
             'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
@@ -1185,11 +1325,8 @@ function Start-Studio {
         } catch { $C.TxtVerif.Text = '✗ ' + $_.Exception.Message }
     })
     $C.BtnCouv.Add_Click({ Select-ImagePack 'image' 'couverture' })
-    $C.BtnAvant.Add_Click({ Select-ImagePack 'avant' 'avant' })
-    $C.BtnApres.Add_Click({ Select-ImagePack 'apres' 'apres' })
     $C.BtnCouvX.Add_Click({ Set-ChampPack 'image' ''; Show-PackForm })
-    $C.BtnAvantX.Add_Click({ Set-ChampPack 'avant' ''; Show-PackForm })
-    $C.BtnApresX.Add_Click({ Set-ChampPack 'apres' ''; Show-PackForm })
+    $C.BtnCompAjouter.Add_Click({ Add-ComparaisonStudio })
     $C.BtnGalerieAjouter.Add_Click({ Add-CapturesGalerie })
     foreach ($rb in $C.SegPerf.Children) { $rb.Add_Click({ param($s, $e) Set-ChampPack 'performance' ([string]$s.Tag) }) }
     $C.TxtCouleur.Add_TextChanged({ Update-ApercuCouleur; Set-ChampPack 'couleur' $Script:S.TxtCouleur.Text.Trim() })

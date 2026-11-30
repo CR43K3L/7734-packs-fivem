@@ -1880,6 +1880,10 @@ $Script:Xaml = @'
               <!-- Comparateur avant / après : glisser pour comparer -->
               <StackPanel x:Name="ZoneComparateur" Visibility="Collapsed">
                 <TextBlock Text="AVANT / APRÈS" Style="{StaticResource Rubrique}"/>
+                <!-- Une pastille par scène quand le pack a plusieurs comparaisons -->
+                <Border x:Name="CompPiste" CornerRadius="8" Background="#2C2C2E" Padding="2" HorizontalAlignment="Left" Margin="0,0,0,10" Visibility="Collapsed">
+                  <StackPanel x:Name="CompOnglets" Orientation="Horizontal"/>
+                </Border>
                 <Grid x:Name="Comparateur" Height="300" Cursor="SizeWE" Background="#2C2C2E">
                   <Border x:Name="CompAvant"/>
                   <Border x:Name="CompApres"/>
@@ -3060,21 +3064,55 @@ function Set-Comparateur([double]$Ratio) {
     $C.CompPoignee.Margin = New-Object Windows.Thickness(($x - 19), 0, 0, 0)
 }
 
+function Get-Comparaisons($Pack) {
+    # Plusieurs comparaisons (« comparaisons » dans packs.json), ou l'ancien couple avant / après seul
+    $liste = New-Object Collections.ArrayList
+    foreach ($c in @($Pack.comparaisons | Where-Object { $_ -and $_.avant -and $_.apres })) {
+        $null = $liste.Add([pscustomobject]@{ Titre = [string]$c.titre; Avant = [string]$c.avant; Apres = [string]$c.apres })
+    }
+    if ($liste.Count -eq 0 -and $Pack.avant -and $Pack.apres) {
+        $null = $liste.Add([pscustomobject]@{ Titre = ''; Avant = [string]$Pack.avant; Apres = [string]$Pack.apres })
+    }
+    for ($i = 0; $i -lt $liste.Count; $i++) { if (-not $liste[$i].Titre) { $liste[$i].Titre = "Scène $($i + 1)" } }
+    return , $liste
+}
+
+function Set-ComparaisonActive([int]$Index) {
+    $C = $Script:C
+    $scene = $Script:Comparaisons[$Index]
+    $a = Get-ImageApercu $scene.Avant; $p = Get-ImageApercu $scene.Apres
+    $bA = if ($a) { New-ImageBrush $a 1400 } else { $null }
+    $bP = if ($p) { New-ImageBrush $p 1400 } else { $null }
+    if (-not ($bA -and $bP)) { return }
+    $C.CompAvant.Background = $bA
+    $C.CompApres.Background = $bP
+    Set-Comparateur 0.5
+    # Fondu au changement de scène
+    $f = New-Object Windows.Media.Animation.DoubleAnimation(0.3, 1, [TimeSpan]::FromMilliseconds(260))
+    $C.Comparateur.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
+}
+
 function Show-Comparateur($Pack) {
     $C = $Script:C
-    $avant = $null; $apres = $null
-    if ($Pack.avant) { $avant = Get-ImageApercu ([string]$Pack.avant) }
-    if ($Pack.apres) { $apres = Get-ImageApercu ([string]$Pack.apres) }
-    $bAvant = if ($avant) { New-ImageBrush $avant 1400 } else { $null }
-    $bApres = if ($apres) { New-ImageBrush $apres 1400 } else { $null }
-    if ($bAvant -and $bApres) {
-        $C.CompAvant.Background = $bAvant
-        $C.CompApres.Background = $bApres
-        $C.ZoneComparateur.Visibility = 'Visible'
-        Set-Comparateur 0.5
+    $Script:Comparaisons = Get-Comparaisons $Pack
+    $C.CompOnglets.Children.Clear()
+    if ($Script:Comparaisons.Count -eq 0) { $C.ZoneComparateur.Visibility = 'Collapsed'; return }
+    if ($Script:Comparaisons.Count -gt 1) {
+        $style = $Script:Fenetre.FindResource('Segment')
+        for ($i = 0; $i -lt $Script:Comparaisons.Count; $i++) {
+            $rb = New-Object Windows.Controls.RadioButton
+            $rb.Style = $style; $rb.GroupName = 'comparaison'; $rb.Content = $Script:Comparaisons[$i].Titre; $rb.Tag = $i
+            $rb.FontSize = 12.5
+            $rb.IsChecked = ($i -eq 0)
+            $rb.Add_Checked({ param($s, $e) Set-ComparaisonActive ([int]$s.Tag) })
+            $null = $C.CompOnglets.Children.Add($rb)
+        }
+        $C.CompPiste.Visibility = 'Visible'
     } else {
-        $C.ZoneComparateur.Visibility = 'Collapsed'
+        $C.CompPiste.Visibility = 'Collapsed'
     }
+    $C.ZoneComparateur.Visibility = 'Visible'
+    Set-ComparaisonActive 0
 }
 
 # ---- Communauté : actualités, sondage, Discord
@@ -3502,7 +3540,7 @@ function Start-Interface {
             'CarteInstalle', 'CarteProgression', 'TxtProgTitre', 'TxtProgNom', 'TxtEta',
             'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'ZoneQuantV', 'ListeOptionsQuantV', 'TxtNoteImport',
-            'ZoneComparateur', 'Comparateur', 'CompAvant', 'CompApres', 'CompTrait', 'CompPoignee',
+            'ZoneComparateur', 'Comparateur', 'CompAvant', 'CompApres', 'CompTrait', 'CompPoignee', 'CompPiste', 'CompOnglets',
             'PageCommu', 'BtnDiscord', 'ZoneSondage', 'TxtSondageQuestion', 'TxtSondageSous', 'ListeChoix', 'TxtSondageInfo',
             'BtnVoter', 'ListeActus', 'TxtAucuneActu',
             'ListeAccueil', 'TeinteHaut', 'PageAccueil', 'TxtAccueilTitre', 'CarteMois', 'GrilleMois', 'MoisFond', 'TxtMoisBadge',
