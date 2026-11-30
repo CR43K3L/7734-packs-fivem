@@ -52,7 +52,12 @@
                       "lien":  "https://drive.google.com/file/d/1qmG6YaRwVpqguR3JPRQZDlp6O19OnYDN/view?usp=sharing",
                       "image":  "images/miami.png",
                       "dossier_gta":  true,
-                      "performance":  "lourd"
+                      "performance":  "lourd",
+                      "galerie":  [
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-1.png",
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-2.png",
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-3.png"
+                                  ]
                   },
                   {
                       "nom":  "Opti",
