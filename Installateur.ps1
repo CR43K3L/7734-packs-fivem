@@ -1,0 +1,2710 @@
+﻿# Installateur automatique de packs graphiques FiveM
+# Packs définis dans packs.json. Interface WPF style Apple.
+
+param(
+    [switch]$ChargerSeulement,
+    [string]$Capture,
+    [string]$CapturePage,
+    [int]$CapturePack = -1,
+    [int]$CaptureTuto = -1,
+    [string]$CaptureFichier,
+    [switch]$CaptureAlerte
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+$Script:FichierConfig    = Join-Path $PSScriptRoot 'packs.json'
+$Script:FichierLogo      = Join-Path $PSScriptRoot 'logo.png'
+$Script:DossierParam     = Join-Path $env:APPDATA 'InstallateurPacksGFX'
+$Script:FichierParam     = Join-Path $Script:DossierParam 'parametres.json'
+$Script:FichierReglages  = Join-Path $env:APPDATA 'CitizenFX\gta5_settings.xml'
+$Script:DossierSauvRegl  = Join-Path $Script:DossierParam 'sauvegardes-reglages'
+$Script:NomEtat          = '_packs_graphiques'
+$Script:DossiersCache    = @(
+    @{ Nom = 'cache';             Libelle = 'Cache général';            Desc = 'Fichiers temporaires de FiveM' },
+    @{ Nom = 'server-cache';      Libelle = 'Cache des serveurs';       Desc = 'Ressources téléchargées des serveurs' },
+    @{ Nom = 'server-cache-priv'; Libelle = 'Cache serveurs (privé)';   Desc = 'Textures, véhicules et maps des serveurs' }
+)
+$Script:UI      = $null
+$Script:Fenetre = $null
+$Script:Occupe  = $false
+
+# Paramètres graphiques modifiables (fichier %APPDATA%\CitizenFX\gta5_settings.xml)
+$Script:DefReglages = @(
+    @{ Section = 'graphics'; Cle = 'TextureQuality';       Nom = 'Textures';              Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2')) },
+    @{ Section = 'graphics'; Cle = 'ShaderQuality';        Nom = 'Shaders';               Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2')) },
+    @{ Section = 'graphics'; Cle = 'ShadowQuality';        Nom = 'Ombres';                Options = @(@('Normale', '1'), @('Élevée', '2'), @('Très élevée', '3')) },
+    @{ Section = 'graphics'; Cle = 'ReflectionQuality';    Nom = 'Réflexions';            Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2'), @('Ultra', '3')) },
+    @{ Section = 'graphics'; Cle = 'WaterQuality';         Nom = 'Eau';                   Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2')) },
+    @{ Section = 'graphics'; Cle = 'ParticleQuality';      Nom = 'Particules';            Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2')) },
+    @{ Section = 'graphics'; Cle = 'GrassQuality';         Nom = 'Herbe';                 Options = @(@('Normale', '0'), @('Élevée', '1'), @('Très élevée', '2'), @('Ultra', '3')) },
+    @{ Section = 'graphics'; Cle = 'PostFX';               Nom = 'Effets post-FX';        Options = @(@('Normal', '0'), @('Élevé', '1'), @('Très élevé', '2'), @('Ultra', '3')) },
+    @{ Section = 'graphics'; Cle = 'SSAO';                 Nom = 'Occlusion ambiante';    Options = @(@('Non', '0'), @('Normale', '1'), @('Élevée', '2')) },
+    @{ Section = 'graphics'; Cle = 'Tessellation';         Nom = 'Tessellation';          Options = @(@('Non', '0'), @('Normale', '1'), @('Élevée', '2'), @('Très élevée', '3')) },
+    @{ Section = 'graphics'; Cle = 'AnisotropicFiltering'; Nom = 'Filtrage anisotrope';   Options = @(@('Non', '0'), @('2x', '2'), @('4x', '4'), @('8x', '8'), @('16x', '16')) },
+    @{ Section = 'graphics'; Cle = 'MSAA';                 Nom = 'MSAA';                  Options = @(@('Non', '0'), @('2x', '2'), @('4x', '4'), @('8x', '8')) },
+    @{ Section = 'graphics'; Cle = 'FXAA_Enabled';         Nom = 'FXAA';                  Options = @(@('Non', 'false'), @('Oui', 'true')) },
+    @{ Section = 'graphics'; Cle = 'LodScale';             Nom = 'Distance d''affichage'; Options = @(@('Courte', '0.000000'), @('Moyenne', '0.500000'), @('Maximale', '1.000000')) },
+    @{ Section = 'graphics'; Cle = 'CityDensity';          Nom = 'Densité de population'; Options = @(@('Faible', '0.000000'), @('Moyenne', '0.500000'), @('Maximale', '1.000000')) },
+    @{ Section = 'graphics'; Cle = 'MotionBlurStrength';   Nom = 'Flou de mouvement';     Options = @(@('Non', '0.000000'), @('Léger', '0.500000'), @('Fort', '1.000000')) },
+    @{ Section = 'video';    Cle = 'Windowed';             Nom = 'Mode d''affichage';     Options = @(@('Plein écran', '0'), @('Fenêtré', '1'), @('Sans bordure', '2')) },
+    @{ Section = 'video';    Cle = 'VSync';                Nom = 'Synchro verticale';     Options = @(@('Non', '0'), @('Oui', '1')) }
+)
+
+$Script:Prereglages = [ordered]@{
+    'Performance' = @{ TextureQuality = '1'; ShaderQuality = '0'; ShadowQuality = '1'; ReflectionQuality = '0'; WaterQuality = '0'; ParticleQuality = '0'; GrassQuality = '0'; PostFX = '0'; SSAO = '0'; Tessellation = '0'; AnisotropicFiltering = '4'; MSAA = '0'; FXAA_Enabled = 'true'; LodScale = '0.000000'; CityDensity = '0.000000'; MotionBlurStrength = '0.000000' }
+    'Équilibré'   = @{ TextureQuality = '2'; ShaderQuality = '1'; ShadowQuality = '2'; ReflectionQuality = '1'; WaterQuality = '1'; ParticleQuality = '1'; GrassQuality = '1'; PostFX = '1'; SSAO = '1'; Tessellation = '1'; AnisotropicFiltering = '8'; MSAA = '0'; FXAA_Enabled = 'true'; LodScale = '0.500000'; CityDensity = '0.500000'; MotionBlurStrength = '0.000000' }
+    'Qualité'     = @{ TextureQuality = '2'; ShaderQuality = '2'; ShadowQuality = '3'; ReflectionQuality = '2'; WaterQuality = '2'; ParticleQuality = '2'; GrassQuality = '2'; PostFX = '2'; SSAO = '2'; Tessellation = '2'; AnisotropicFiltering = '16'; MSAA = '0'; FXAA_Enabled = 'true'; LodScale = '1.000000'; CityDensity = '0.500000'; MotionBlurStrength = '0.000000' }
+    'Ultra'       = @{ TextureQuality = '2'; ShaderQuality = '2'; ShadowQuality = '3'; ReflectionQuality = '3'; WaterQuality = '2'; ParticleQuality = '2'; GrassQuality = '3'; PostFX = '3'; SSAO = '2'; Tessellation = '3'; AnisotropicFiltering = '16'; MSAA = '4'; FXAA_Enabled = 'false'; LodScale = '1.000000'; CityDensity = '1.000000'; MotionBlurStrength = '0.000000' }
+}
+
+# ---------------------------------------------------------------- Utilitaires
+
+function Invoke-Rafraichir {
+    if ($Script:Fenetre) {
+        $Script:Fenetre.Dispatcher.Invoke([Action]{ }, [Windows.Threading.DispatcherPriority]::Background)
+    }
+}
+
+function Write-Journal([string]$Message) {
+    $ligne = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $Message
+    if ($Script:UI) {
+        $Script:UI.Log.AppendText($ligne + "`r`n")
+        $Script:UI.Log.ScrollToEnd()
+        Invoke-Rafraichir
+    } else {
+        Write-Host $ligne
+    }
+}
+
+function Set-Progression([double]$Pourcent, [string]$Texte) {
+    if ($Script:UI) {
+        $Script:UI.Barre.Value = [Math]::Max(0, [Math]::Min(100, $Pourcent))
+        if ($Texte) { $Script:UI.Statut.Text = $Texte }
+        Invoke-Rafraichir
+    }
+}
+
+function Format-Taille([double]$Octets) {
+    if ($Octets -ge 1GB) { return '{0:N2} Go' -f ($Octets / 1GB) }
+    if ($Octets -ge 1MB) { return '{0:N1} Mo' -f ($Octets / 1MB) }
+    return '{0:N0} Ko' -f ($Octets / 1KB)
+}
+
+function Test-ValeurEgale([string]$A, [string]$B) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $da = 0.0; $db = 0.0
+    if ([double]::TryParse($A, [Globalization.NumberStyles]::Float, $inv, [ref]$da) -and
+        [double]::TryParse($B, [Globalization.NumberStyles]::Float, $inv, [ref]$db)) {
+        return [Math]::Abs($da - $db) -lt 0.001
+    }
+    return $A -ieq $B
+}
+
+function Get-DriveId([string]$Lien) {
+    if (-not $Lien) { return $null }
+    if ($Lien -match '/folders/') {
+        throw "Le lien est un DOSSIER Google Drive. Il faut le lien d'un FICHIER (.zip) partagé."
+    }
+    if ($Lien -match '/d/([a-zA-Z0-9_-]{10,})') { return $Matches[1] }
+    if ($Lien -match '[?&]id=([a-zA-Z0-9_-]{10,})') { return $Matches[1] }
+    if ($Lien -match '^[a-zA-Z0-9_-]{10,}$') { return $Lien }
+    return $null
+}
+
+function Get-Parametres {
+    if (Test-Path -LiteralPath $Script:FichierParam) {
+        try { return Get-Content -LiteralPath $Script:FichierParam -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+    }
+    return $null
+}
+
+function Set-Parametre([string]$Nom, $Valeur) {
+    # Enregistre un réglage de l'application sans écraser les autres
+    [IO.Directory]::CreateDirectory($Script:DossierParam) | Out-Null
+    $p = @{}
+    $actuels = Get-Parametres
+    if ($actuels) { foreach ($prop in $actuels.PSObject.Properties) { $p[$prop.Name] = $prop.Value } }
+    $p[$Nom] = $Valeur
+    $p | ConvertTo-Json | Set-Content -LiteralPath $Script:FichierParam -Encoding UTF8
+}
+
+function Save-Parametres([string]$CheminFiveM) {
+    Set-Parametre 'chemin_fivem' $CheminFiveM
+}
+
+function Get-TexteWeb([string]$Url, [int]$DelaiMs = 5000) {
+    # Lecture web avec délai court : l'application ne doit jamais rester bloquée sans Internet
+    $req = [Net.HttpWebRequest]::Create($Url)
+    $req.UserAgent = '7734-PacksGFX'
+    $req.Accept = 'application/vnd.github+json, application/json, */*'
+    $req.Timeout = $DelaiMs
+    $req.ReadWriteTimeout = $DelaiMs
+    $resp = $req.GetResponse()
+    try {
+        $lecteur = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+        return $lecteur.ReadToEnd()
+    } finally { $resp.Close() }
+}
+
+function Get-MiseAJourDisponible([string]$Depot, [string]$VersionActuelle) {
+    # Compare la version installée avec la dernière "Release" du dépôt GitHub
+    if (-not $Depot -or -not $VersionActuelle) { return $null }
+    try { $r = Get-TexteWeb "https://api.github.com/repos/$Depot/releases/latest" 5000 | ConvertFrom-Json } catch { return $null }
+    $v = ([string]$r.tag_name).TrimStart('v', 'V')
+    try { if ([version]$v -le [version]$VersionActuelle) { return $null } } catch { return $null }
+    $asset = @($r.assets | Where-Object { $_.name -like '*Setup*.exe' })[0]
+    if (-not $asset) { return $null }
+    return [pscustomobject]@{ Version = $v; Url = [string]$asset.browser_download_url; Taille = [long]$asset.size; Notes = [string]$r.body }
+}
+
+function Receive-Fichier([string]$Url, [string]$Destination, [string]$Libelle) {
+    $req = [Net.HttpWebRequest]::Create($Url)
+    $req.UserAgent = '7734-PacksGFX'
+    $req.Timeout = 30000; $req.ReadWriteTimeout = 60000
+    $resp = $req.GetResponse()
+    $total = $resp.ContentLength
+    $entree = $resp.GetResponseStream()
+    $sortie = [IO.File]::Create($Destination)
+    $tampon = New-Object byte[] 131072; $recu = 0L
+    try {
+        while (($n = $entree.Read($tampon, 0, $tampon.Length)) -gt 0) {
+            $sortie.Write($tampon, 0, $n); $recu += $n
+            if ($total -gt 0) { Set-Progression (($recu / $total) * 100) ('{0}  ·  {1} sur {2}' -f $Libelle, (Format-Taille $recu), (Format-Taille $total)) }
+        }
+    } finally { $sortie.Close(); $entree.Close(); $resp.Close() }
+    if ($total -gt 0 -and $recu -ne $total) { throw 'Téléchargement incomplet, réessayez.' }
+}
+
+function Get-Config {
+    if (-not (Test-Path -LiteralPath $Script:FichierConfig)) { throw "Fichier packs.json introuvable." }
+    $config = Get-Content -LiteralPath $Script:FichierConfig -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    # Config distante optionnelle : permet d'ajouter des packs sans redistribuer l'application
+    if ($config.config_distante) {
+        try {
+            $url = $config.config_distante
+            $id = Get-DriveId $url
+            if ($id -and $url -match 'google\.com') { $url = "https://drive.usercontent.google.com/download?id=$id&export=download" }
+            # Ajout d'un paramètre pour contourner le cache de GitHub (raw.githubusercontent.com garde ~5 min)
+            $sep = if ($url.Contains('?')) { '&' } else { '?' }
+            $distante = Get-TexteWeb ($url + $sep + 't=' + [DateTime]::UtcNow.Ticks) 4000 | ConvertFrom-Json
+            if ($distante.packs) {
+                # Les réglages propres à l'application restent ceux embarqués
+                foreach ($k in 'depot_github', 'config_distante') {
+                    if ($config.$k -and -not $distante.$k) { $distante | Add-Member -NotePropertyName $k -NotePropertyValue $config.$k -Force }
+                }
+                return $distante
+            }
+        } catch { }
+    }
+    return $config
+}
+
+# ---------------------------------------------------------------- FiveM
+
+function Resolve-CheminFiveM([string]$Chemin) {
+    if (-not $Chemin) { return $null }
+    $Chemin = $Chemin.TrimEnd('\')
+    if (Test-Path -LiteralPath (Join-Path $Chemin 'citizen')) { return $Chemin }
+    $sous = Join-Path $Chemin 'FiveM.app'
+    if (Test-Path -LiteralPath (Join-Path $sous 'citizen')) { return $sous }
+    return $null
+}
+
+function Find-CheminFiveM {
+    $param = Get-Parametres
+    if ($param -and $param.chemin_fivem) {
+        $p = Resolve-CheminFiveM $param.chemin_fivem
+        if ($p) { return $p }
+    }
+    return Resolve-CheminFiveM (Join-Path $env:LOCALAPPDATA 'FiveM\FiveM.app')
+}
+
+function Test-FiveMLance {
+    return [bool](Get-Process -Name 'FiveM*' -ErrorAction SilentlyContinue)
+}
+
+function Assert-FiveMFerme {
+    if (Test-FiveMLance) { throw 'FiveM est ouvert. Fermez complètement FiveM puis réessayez.' }
+}
+
+function Find-CheminGta([string]$FiveM) {
+    # FiveM enregistre le dossier de GTA V dans FiveM.app\CitizenFX.ini (IVPath=...)
+    if ($FiveM) {
+        $ini = Join-Path $FiveM 'CitizenFX.ini'
+        if (Test-Path -LiteralPath $ini) {
+            foreach ($l in (Get-Content -LiteralPath $ini -Encoding UTF8)) {
+                if ($l -match '^\s*IVPath\s*=\s*(.+?)\s*$') {
+                    $p = $Matches[1]
+                    if (Test-Path -LiteralPath $p) { return $p.TrimEnd('\') }
+                }
+            }
+        }
+    }
+    try {
+        $p = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\Rockstar Games\Grand Theft Auto V' -ErrorAction Stop).InstallFolder
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p.TrimEnd('\') }
+    } catch { }
+    return $null
+}
+
+function Test-Ecriture([string]$Dossier) {
+    try {
+        $f = Join-Path $Dossier ('.packgfx_test_' + [Guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($f, 'x')
+        [IO.File]::Delete($f)
+        return $true
+    } catch { return $false }
+}
+
+function Assert-Ecriture([string]$Dossier) {
+    # Le dossier de GTA V est souvent dans Program Files : il faut alors les droits administrateur
+    if ($Dossier -and (Test-Path -LiteralPath $Dossier) -and -not (Test-Ecriture $Dossier)) { throw 'ADMIN_REQUIS' }
+}
+
+function Assert-EspaceLibre([string]$Dossier, [double]$Octets, [string]$Usage) {
+    $lecteur = New-Object IO.DriveInfo([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Dossier)))
+    if ($lecteur.AvailableFreeSpace -lt $Octets) {
+        throw ("Espace disque insuffisant sur {0} pour {1} : il faut {2}, il reste {3}. Libérez de la place (le nettoyage du cache peut aider) puis réessayez." -f $lecteur.Name, $Usage, (Format-Taille $Octets), (Format-Taille $lecteur.AvailableFreeSpace))
+    }
+}
+
+# ---------------------------------------------------------------- Couches d'installation (sauvegardes)
+# Chaque installation (pack ou mise à jour) est une "couche" avec sa propre sauvegarde des fichiers remplacés.
+# On les annule dans l'ordre inverse pour revenir exactement à l'état précédent.
+
+function Get-Couches([string]$FiveM) {
+    if (-not $FiveM) { return @() }
+    $dEtat = Join-Path $FiveM $Script:NomEtat
+
+    # Migration de l'ancien format (une seule installation)
+    $ancien = Join-Path $dEtat 'installe.json'
+    if (Test-Path -LiteralPath $ancien) {
+        $d = Join-Path $dEtat 'couches\0001'
+        [IO.Directory]::CreateDirectory($d) | Out-Null
+        Move-Item -LiteralPath $ancien -Destination (Join-Path $d 'installe.json')
+        $s = Join-Path $dEtat 'sauvegarde'
+        if (Test-Path -LiteralPath $s) { Move-Item -LiteralPath $s -Destination (Join-Path $d 'sauvegarde') }
+    }
+
+    $dc = Join-Path $dEtat 'couches'
+    if (-not (Test-Path -LiteralPath $dc)) { return @() }
+    $res = @()
+    foreach ($d in (Get-ChildItem -LiteralPath $dc -Directory | Sort-Object Name)) {
+        $f = Join-Path $d.FullName 'installe.json'
+        if (Test-Path -LiteralPath $f) {
+            $e = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            $res += [pscustomobject]@{ Dossier = $d.FullName; Etat = $e }
+        }
+    }
+    return $res
+}
+
+function Resolve-CheminCouche([string]$FiveM, $Etat, [string]$Rel) {
+    # Les fichiers destinés au dossier de GTA V sont notés "@gta\..." dans la sauvegarde
+    if ($Rel.StartsWith('@gta\')) { return [IO.Path]::Combine([string]$Etat.chemin_gta, $Rel.Substring(5)) }
+    return [IO.Path]::Combine($FiveM, $Rel)
+}
+
+function Restore-Couche([string]$FiveM, [string]$DossierCouche, $Etat) {
+    if ($Etat.chemin_gta) { Assert-Ecriture ([string]$Etat.chemin_gta) }
+    $dSauv = Join-Path $DossierCouche 'sauvegarde'
+    $dossiers = New-Object Collections.Generic.HashSet[string]
+
+    foreach ($rel in @($Etat.ajoutes)) {
+        if (-not $rel) { continue }
+        $p = Resolve-CheminCouche $FiveM $Etat $rel
+        if ([IO.File]::Exists($p)) {
+            [IO.File]::SetAttributes($p, [IO.FileAttributes]::Normal)
+            [IO.File]::Delete($p)
+        }
+        $null = $dossiers.Add([IO.Path]::GetDirectoryName($p))
+    }
+    foreach ($rel in @($Etat.remplaces)) {
+        if (-not $rel) { continue }
+        $src = [IO.Path]::Combine($dSauv, $rel)
+        $dst = Resolve-CheminCouche $FiveM $Etat $rel
+        if ([IO.File]::Exists($src)) {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            if ([IO.File]::Exists($dst)) {
+                [IO.File]::SetAttributes($dst, [IO.FileAttributes]::Normal)
+                [IO.File]::Delete($dst)
+            }
+            # Déplacement (instantané sur le même disque) : la sauvegarde est supprimée juste après
+            [IO.File]::Move($src, $dst)
+        }
+    }
+    # Supprime les dossiers devenus vides créés par l'installation
+    $racineF = [IO.Path]::GetFullPath($FiveM).TrimEnd('\')
+    $racineG = if ($Etat.chemin_gta) { [IO.Path]::GetFullPath([string]$Etat.chemin_gta).TrimEnd('\') } else { $null }
+    foreach ($d in ($dossiers | Sort-Object Length -Descending)) {
+        $racine = if ($racineG -and $d.StartsWith($racineG + '\', [StringComparison]::OrdinalIgnoreCase)) { $racineG } else { $racineF }
+        $cur = $d
+        while ($cur -and $cur.Length -gt $racine.Length -and [IO.Directory]::Exists($cur) -and
+               [IO.Directory]::GetFileSystemEntries($cur).Count -eq 0) {
+            [IO.Directory]::Delete($cur)
+            $cur = [IO.Path]::GetDirectoryName($cur)
+        }
+    }
+    [IO.Directory]::Delete($DossierCouche, $true)
+}
+
+function Assert-CouchesModifiables([string]$FiveM) {
+    foreach ($c in @(Get-Couches $FiveM)) { if ($c.Etat.chemin_gta) { Assert-Ecriture ([string]$c.Etat.chemin_gta) } }
+}
+
+function Remove-DerniereCouche([string]$FiveM) {
+    $couches = @(Get-Couches $FiveM)
+    if ($couches.Count -eq 0) { return $false }
+    $c = $couches[-1]
+    Write-Journal "Annulation de « $($c.Etat.nom) »…"
+    Restore-Couche $FiveM $c.Dossier $c.Etat
+    if (@(Get-Couches $FiveM).Count -eq 0) {
+        $dEtat = Join-Path $FiveM $Script:NomEtat
+        if ([IO.Directory]::Exists($dEtat)) { [IO.Directory]::Delete($dEtat, $true) }
+    }
+    Write-Journal "« $($c.Etat.nom) » annulé, fichiers précédents restaurés."
+    return $true
+}
+
+function Remove-ToutesCouches([string]$FiveM) {
+    Assert-CouchesModifiables $FiveM
+    while (Remove-DerniereCouche $FiveM) { }
+}
+
+# ---------------------------------------------------------------- Téléchargement
+
+function Receive-FichierDrive([string]$Lien, [string]$Destination) {
+    $id = Get-DriveId $Lien
+    if (-not $id) { throw "Lien Google Drive invalide : $Lien" }
+
+    $cookies = New-Object Net.CookieContainer
+    $url = "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
+
+    for ($essai = 0; $essai -lt 3; $essai++) {
+        $req = [Net.HttpWebRequest]::Create($url)
+        $req.CookieContainer = $cookies
+        $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+        $req.Timeout = 60000
+        $req.ReadWriteTimeout = 120000
+        try {
+            $resp = $req.GetResponse()
+        } catch [Net.WebException] {
+            throw "Google Drive a refusé le téléchargement (fichier introuvable ou non partagé ?). Détail : $($_.Exception.Message)"
+        }
+
+        if ($resp.ContentType -like 'text/html*') {
+            # Page d'avertissement Google Drive (gros fichier / analyse antivirus) : on soumet le formulaire
+            $lecteur = New-Object IO.StreamReader($resp.GetResponseStream())
+            $html = $lecteur.ReadToEnd()
+            $lecteur.Close(); $resp.Close()
+
+            $form = [regex]::Match($html, '<form[^>]*id="download-form"[^>]*action="([^"]+)"', 'IgnoreCase')
+            if (-not $form.Success) { $form = [regex]::Match($html, '<form[^>]*action="([^"]+)"', 'IgnoreCase') }
+            if (-not $form.Success) {
+                throw "Google Drive n'a pas fourni le fichier. Vérifiez que le partage est « Tous les utilisateurs disposant du lien ». Le quota de téléchargement du fichier est peut-être dépassé : réessayez plus tard."
+            }
+            $action = [Net.WebUtility]::HtmlDecode($form.Groups[1].Value)
+            if ($action.StartsWith('/')) { $action = 'https://drive.usercontent.google.com' + $action }
+
+            $params = New-Object Collections.Generic.List[string]
+            foreach ($tag in [regex]::Matches($html, '<input[^>]*>', 'IgnoreCase')) {
+                $t = $tag.Value
+                if ($t -notmatch 'type="hidden"') { continue }
+                $n = [regex]::Match($t, 'name="([^"]*)"')
+                $v = [regex]::Match($t, 'value="([^"]*)"')
+                if ($n.Success) {
+                    $val = if ($v.Success) { [Net.WebUtility]::HtmlDecode($v.Groups[1].Value) } else { '' }
+                    $params.Add([uri]::EscapeDataString($n.Groups[1].Value) + '=' + [uri]::EscapeDataString($val))
+                }
+            }
+            $url = $action + '?' + ($params -join '&')
+            continue
+        }
+
+        $total = $resp.ContentLength
+        if ($total -gt 0) {
+            try { Assert-EspaceLibre $Destination ($total + 1GB) 'le téléchargement' } catch { $resp.Close(); throw }
+            Write-Journal ('Taille du pack : {0}' -f (Format-Taille $total))
+        }
+        $entree = $resp.GetResponseStream()
+        $sortie = [IO.File]::Create($Destination)
+        $tampon = New-Object byte[] 262144
+        $recu = 0L
+        $chrono = [Diagnostics.Stopwatch]::StartNew()
+        $dernier = 0L
+        try {
+            while (($n = $entree.Read($tampon, 0, $tampon.Length)) -gt 0) {
+                $sortie.Write($tampon, 0, $n)
+                $recu += $n
+                if ($chrono.ElapsedMilliseconds - $dernier -ge 120) {
+                    $dernier = $chrono.ElapsedMilliseconds
+                    $vitesse = $recu / [Math]::Max(0.001, $chrono.Elapsed.TotalSeconds)
+                    if ($total -gt 0) {
+                        Set-Progression (($recu / $total) * 60) ('Téléchargement  ·  {0} sur {1}  ·  {2}/s' -f (Format-Taille $recu), (Format-Taille $total), (Format-Taille $vitesse))
+                    } else {
+                        Set-Progression 30 ('Téléchargement  ·  {0}  ·  {1}/s' -f (Format-Taille $recu), (Format-Taille $vitesse))
+                    }
+                }
+            }
+        } finally {
+            $sortie.Close(); $entree.Close(); $resp.Close()
+        }
+        Write-Journal ('Téléchargé : {0}' -f (Format-Taille $recu))
+        return
+    }
+    throw "Impossible de récupérer le fichier depuis Google Drive après plusieurs tentatives."
+}
+
+# ---------------------------------------------------------------- Extraction
+
+function Get-TypeArchive([string]$Fichier) {
+    $fs = [IO.File]::OpenRead($Fichier)
+    try {
+        $b = New-Object byte[] 6
+        $null = $fs.Read($b, 0, 6)
+    } finally { $fs.Close() }
+    if ($b[0] -eq 0x50 -and $b[1] -eq 0x4B) { return 'zip' }
+    if ($b[0] -eq 0x52 -and $b[1] -eq 0x61 -and $b[2] -eq 0x72 -and $b[3] -eq 0x21) { return 'rar' }
+    if ($b[0] -eq 0x37 -and $b[1] -eq 0x7A -and $b[2] -eq 0xBC -and $b[3] -eq 0xAF) { return '7z' }
+    return 'inconnu'
+}
+
+function Find-7Zip {
+    foreach ($p in @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) {
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    }
+    return $null
+}
+
+function Expand-Pack([string]$Archive, [string]$Destination, [double]$Debut = 60, [double]$Fin = 80) {
+    $type = Get-TypeArchive $Archive
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    $destComplete = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+
+    if ($type -eq 'zip') {
+        $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+        try {
+            $nb = $zip.Entries.Count; $i = 0
+            foreach ($e in $zip.Entries) {
+                $i++
+                $cible = [IO.Path]::GetFullPath([IO.Path]::Combine($Destination, $e.FullName))
+                if (-not $cible.StartsWith($destComplete, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                if ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\')) {
+                    [IO.Directory]::CreateDirectory($cible) | Out-Null
+                    continue
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cible)) | Out-Null
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $cible, $true)
+                if ($i % 10 -eq 0 -or $i -eq $nb) {
+                    Set-Progression ($Debut + ($i / $nb) * ($Fin - $Debut)) ("Extraction  ·  $i sur $nb fichiers")
+                }
+            }
+        } finally { $zip.Dispose() }
+        return
+    }
+
+    if ($type -eq 'rar' -or $type -eq '7z') {
+        $sz = Find-7Zip
+        if (-not $sz) { throw "Ce fichier est au format .$type. Installez 7-Zip (7-zip.org) ou utilisez une version .zip." }
+        Set-Progression ($Debut + 5) "Extraction ($type)…"
+        $proc = Start-Process -FilePath $sz -ArgumentList @('x', "`"$Archive`"", "-o`"$Destination`"", '-y') -WindowStyle Hidden -PassThru
+        while (-not $proc.HasExited) {
+            Invoke-Rafraichir
+            Start-Sleep -Milliseconds 100
+        }
+        if ($proc.ExitCode -ne 0) { throw "7-Zip a échoué (code $($proc.ExitCode))." }
+        return
+    }
+
+    throw "Le fichier n'est pas une archive reconnue (.zip, .rar, .7z)."
+}
+
+function Test-NomGta([string]$Nom) {
+    return $Nom -match '^(gta ?(5|v)|grand theft auto v( legacy)?)$'
+}
+
+function Test-NomSon([string]$Nom) {
+    return $Nom -match '^(pack ?)?(sons?|sound|sounds|sfx)$'
+}
+
+function Get-PlanInstallation([string[]]$Chemins) {
+    # $Chemins : fichiers de l'archive, chemins relatifs avec '/'.
+    # Renvoie où va chaque fichier :
+    #   - dossier "GTA5" / "GTAV" / "GTA V"            -> dossier du jeu GTA V (ENB, asi, dll...)
+    #   - dossier "PACK SON"                            -> GTA V\x64\audio\sfx
+    #   - dossier qui contient mods / citizen / plugins -> FiveM.app
+    #   - le reste (readme, dossiers inconnus)          -> ignoré
+    $connus = @('mods', 'citizen', 'plugins')
+    $exclus = @('desktop.ini', 'thumbs.db')
+    # Racine FiveM = le dossier parent de mods/citizen/plugins qui contient le plus de fichiers du pack
+    $candidats = @{}
+    foreach ($c in $Chemins) {
+        $p = $c.Split('/')
+        if ($exclus -contains $p[-1].ToLower()) { continue }
+        for ($i = 0; $i -lt $p.Count - 1 -and $i -le 5; $i++) {
+            if (Test-NomGta $p[$i]) { break }
+            $seg = $p[$i].ToLower()
+            $r = $null
+            if ($seg -eq 'fivem.app') { $r = ($p[0..$i] -join '/') + '/' }
+            elseif ($connus -contains $seg) { $r = if ($i -eq 0) { '' } else { ($p[0..($i - 1)] -join '/') + '/' } }
+            if ($null -ne $r) { $candidats[$r] = 1 + [int]$candidats[$r]; break }
+        }
+    }
+    $racine = $null
+    if ($candidats.Count -gt 0) {
+        $racine = ($candidats.GetEnumerator() | Sort-Object @{ Expression = { $_.Value }; Descending = $true }, @{ Expression = { $_.Key.Length } } | Select-Object -First 1).Key
+    }
+
+    $fichiers = New-Object Collections.Generic.List[object]
+    $ignores = New-Object Collections.Generic.HashSet[string]
+    foreach ($c in $Chemins) {
+        $p = $c.Split('/')
+        if ($exclus -contains $p[-1].ToLower()) { continue }
+        $gta = -1; $son = -1
+        for ($i = 0; $i -lt $p.Count - 1 -and $i -le 5; $i++) {
+            if (Test-NomGta $p[$i]) { $gta = $i; break }
+            if (Test-NomSon $p[$i]) { $son = $i; break }
+        }
+        if ($son -ge 0) {
+            # Pack son : remplace les .rpf audio du jeu (GTA V\x64\audio\sfx)
+            $fichiers.Add([pscustomobject]@{ Source = $c; Cible = 'gta'; Rel = 'x64\audio\sfx\' + ($p[($son + 1)..($p.Count - 1)] -join '\') })
+            continue
+        }
+        if ($gta -ge 0) {
+            $fichiers.Add([pscustomobject]@{ Source = $c; Cible = 'gta'; Rel = ($p[($gta + 1)..($p.Count - 1)] -join '\') })
+            continue
+        }
+        if ($null -ne $racine -and $c.StartsWith($racine, [StringComparison]::OrdinalIgnoreCase)) {
+            $reste = $c.Substring($racine.Length)
+            if ($reste.Contains('/')) {
+                $fichiers.Add([pscustomobject]@{ Source = $c; Cible = 'fivem'; Rel = $reste.Replace('/', '\') })
+                continue
+            }
+        }
+        $null = $ignores.Add(($c -replace '/[^/]*$', ''))
+    }
+    return [pscustomobject]@{ Fichiers = $fichiers; Ignores = $ignores }
+}
+
+# ---------------------------------------------------------------- Installation
+
+function Install-DepuisArchive([hashtable]$Infos, [string]$Archive, [string]$FiveM, [string]$Temp, [double]$Debut = 60) {
+    $type = Get-TypeArchive $Archive
+    $zip = $null
+    $sources = @{}      # chemin relatif ('/') -> entrée zip ou fichier extrait
+    try {
+        if ($type -eq 'zip') {
+            # Extraction directe vers la destination : pas de copie temporaire (gain de place)
+            $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+            foreach ($e in $zip.Entries) {
+                if ($e.Name -and -not (Test-FichierNote $e)) { $sources[$e.FullName.Replace('\', '/')] = $e }
+            }
+            $debutCopie = $Debut
+        } else {
+            $dExtrait = Join-Path $Temp 'extrait'
+            Write-Journal 'Extraction…'
+            Expand-Pack $Archive $dExtrait $Debut ($Debut + (100 - $Debut) / 2)
+            $base = [IO.Path]::GetFullPath($dExtrait).TrimEnd('\')
+            foreach ($f in [IO.Directory]::GetFiles($base, '*', [IO.SearchOption]::AllDirectories)) {
+                $sources[$f.Substring($base.Length + 1).Replace('\', '/')] = $f
+            }
+            $debutCopie = $Debut + (100 - $Debut) / 2
+        }
+
+        $plan = Get-PlanInstallation ([string[]]@($sources.Keys))
+        if ($plan.Fichiers.Count -eq 0) {
+            throw "Structure non reconnue : l'archive ne contient ni dossier « mods », « citizen » ou « plugins », ni dossier « GTA V »."
+        }
+        foreach ($ig in ($plan.Ignores | Select-Object -First 8)) { if ($ig) { Write-Journal "Ignoré (emplacement inconnu) : $ig" } }
+
+        $gta = $null
+        if (@($plan.Fichiers | Where-Object { $_.Cible -eq 'gta' }).Count -gt 0) {
+            $gta = Find-CheminGta $FiveM
+            if (-not $gta) { throw "Ce pack contient des fichiers pour le dossier de GTA V, mais celui-ci est introuvable. Lancez FiveM une fois puis réessayez." }
+            Assert-Ecriture $gta
+            Write-Journal "Dossier GTA V : $gta"
+        }
+        Assert-Ecriture $FiveM
+
+        if ($zip) {
+            $totalOctets = 0L
+            foreach ($f in $plan.Fichiers) { $totalOctets += $sources[$f.Source].Length }
+            Assert-EspaceLibre $FiveM ($totalOctets + 512MB) 'l''installation'
+        }
+
+        Install-Plan $Infos $plan $sources ([bool]$zip) $FiveM $gta $debutCopie
+    } finally {
+        if ($zip) { $zip.Dispose() }
+    }
+}
+
+function Test-FichierNote($Entree) {
+    # Fichiers "notes" vides sans extension (ex. "PERFORMANCE DROP - do not install...") et docs : jamais copiés
+    $nom = if ($Entree -is [string]) { [IO.Path]::GetFileName($Entree) } else { $Entree.Name }
+    $taille = if ($Entree -is [string]) { (New-Object IO.FileInfo($Entree)).Length } else { $Entree.Length }
+    $ext = [IO.Path]::GetExtension($nom).ToLower()
+    return ($taille -eq 0 -and -not $ext) -or ($ext -in '.md', '.html', '.htm')
+}
+
+function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$DepuisZip, [string]$FiveM, [string]$Gta, [double]$Debut, [string[]]$AMettreDeCote = @()) {
+    # Nouvelle couche
+    $dCouches = Join-Path (Join-Path $FiveM $Script:NomEtat) 'couches'
+    [IO.Directory]::CreateDirectory($dCouches) | Out-Null
+    $max = 0
+    foreach ($d in (Get-ChildItem -LiteralPath $dCouches -Directory)) { $n = 0; if ([int]::TryParse($d.Name, [ref]$n) -and $n -gt $max) { $max = $n } }
+    $dCouche = Join-Path $dCouches ('{0:D4}' -f ($max + 1))
+    $dSauv = Join-Path $dCouche 'sauvegarde'
+    [IO.Directory]::CreateDirectory($dSauv) | Out-Null
+
+    $ajoutes = New-Object Collections.Generic.List[string]
+    $remplaces = New-Object Collections.Generic.List[string]
+    $racineF = [IO.Path]::GetFullPath($FiveM).TrimEnd('\') + '\'
+    $racineG = if ($Gta) { [IO.Path]::GetFullPath($Gta).TrimEnd('\') + '\' } else { $null }
+
+    $ecrireEtat = {
+        $etat = [ordered]@{
+            nom        = [string]$Infos.nom
+            version    = [string]$Infos.version
+            type       = [string]$Infos.type
+            date       = (Get-Date -Format 'dd/MM/yyyy HH:mm')
+            chemin_gta = [string]$Gta
+            ajoutes    = $ajoutes.ToArray()
+            remplaces  = $remplaces.ToArray()
+        }
+        $etat | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $dCouche 'installe.json') -Encoding UTF8
+        return $etat
+    }
+
+    $fichiers = $Plan.Fichiers
+    $nb = $fichiers.Count; $i = 0
+    $nbGta = @($fichiers | Where-Object { $_.Cible -eq 'gta' }).Count
+    Write-Journal ("Installation de {0} fichiers ({1} dans FiveM.app, {2} dans GTA V)…" -f $nb, ($nb - $nbGta), $nbGta)
+    $chrono = [Diagnostics.Stopwatch]::StartNew(); $dernier = -1000L
+    $dejaEcrits = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        # Fichiers en conflit à retirer (mis de côté dans la sauvegarde, remis en place à l'annulation)
+        foreach ($cle in $AMettreDeCote) {
+            $p = [IO.Path]::Combine($FiveM, $cle)
+            if ([IO.File]::Exists($p)) {
+                $sauv = [IO.Path]::Combine($dSauv, $cle)
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($sauv)) | Out-Null
+                [IO.File]::SetAttributes($p, [IO.FileAttributes]::Normal)
+                [IO.File]::Move($p, $sauv)
+                $remplaces.Add($cle)
+                Write-Journal "Mis de côté (conflit) : $cle"
+            }
+        }
+        foreach ($f in $fichiers) {
+            $i++
+            if ($f.Cible -eq 'gta') {
+                $dst = [IO.Path]::GetFullPath([IO.Path]::Combine($Gta, $f.Rel)); $racine = $racineG; $cle = '@gta\' + $f.Rel
+            } else {
+                $dst = [IO.Path]::GetFullPath([IO.Path]::Combine($FiveM, $f.Rel)); $racine = $racineF; $cle = $f.Rel
+            }
+            if (-not $dst.StartsWith($racine, [StringComparison]::OrdinalIgnoreCase)) { continue }   # chemin suspect (..)
+            if ($dejaEcrits.Contains($cle)) {
+                # Déjà écrit par cette même installation (ex. preset QuantV qui remplace une texture de Part1) :
+                # on écrase sans toucher à la sauvegarde, qui doit garder la version d'avant l'installation
+            } elseif ([IO.File]::Exists($dst)) {
+                $sauv = [IO.Path]::Combine($dSauv, $cle)
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($sauv)) | Out-Null
+                [IO.File]::Copy($dst, $sauv, $true)
+                [IO.File]::SetAttributes($dst, [IO.FileAttributes]::Normal)
+                $remplaces.Add($cle)
+            } else {
+                $ajoutes.Add($cle)
+            }
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            $src = $Sources[$f.Source]
+            if ($DepuisZip) { [IO.Compression.ZipFileExtensions]::ExtractToFile($src, $dst, $true) }
+            else { [IO.File]::Copy($src, $dst, $true) }
+            $null = $dejaEcrits.Add($cle)
+            if ($chrono.ElapsedMilliseconds - $dernier -ge 100 -or $i -eq $nb) {
+                $dernier = $chrono.ElapsedMilliseconds
+                Set-Progression ($Debut + ($i / [Math]::Max(1, $nb)) * (100 - $Debut)) ("Installation  ·  $i sur $nb fichiers")
+            }
+        }
+    } catch {
+        # Échec en cours de copie : retour automatique à l'état précédent
+        Write-Journal "Erreur pendant la copie, retour à l'état précédent…"
+        $etat = & $ecrireEtat
+        try { Restore-Couche $FiveM $dCouche ([pscustomobject]$etat) } catch { }
+        throw
+    }
+    $null = & $ecrireEtat
+    Write-Journal ("Terminé : {0} fichiers ajoutés, {1} remplacés (sauvegardés)." -f $ajoutes.Count, $remplaces.Count)
+}
+
+# ---------------------------------------------------------------- Installation propre
+# Met de côté (sans supprimer) les anciens mods / ReShade / ENB installés à la main,
+# dans une couche "nettoyage" placée tout en bas. Elle reste en place quand on change de pack ;
+# "Tout restaurer" la retire et remet exactement l'ancien contenu.
+
+$Script:FichiersEnbGta = @('d3d11.dll', 'dxgi.dll', 'd3dcompiler_46e.dll', 'enbfeeder.asi', 'enbfeeder.ini', 'enblocal.ini',
+                           'enbseries.ini', 'enbhost.exe', 'ReShade.ini', 'ReShadePreset.ini')
+$Script:DossiersEnbGta = @('enbseries', 'reshade-shaders')
+
+function Get-ContenuANettoyer([string]$FiveM, [string]$Gta) {
+    # Renvoie la liste des fichiers à mettre de côté : clé de sauvegarde ("mods\x.rpf" ou "@gta\enbseries.ini")
+    $res = New-Object Collections.Generic.List[string]
+    foreach ($d in 'mods', 'plugins') {
+        $dir = Join-Path $FiveM $d
+        if ([IO.Directory]::Exists($dir)) {
+            foreach ($f in [IO.Directory]::GetFiles($dir, '*', [IO.SearchOption]::AllDirectories)) {
+                $res.Add($f.Substring($FiveM.TrimEnd('\').Length + 1))
+            }
+        }
+    }
+    if ($Gta -and [IO.Directory]::Exists($Gta)) {
+        $base = $Gta.TrimEnd('\')
+        foreach ($n in $Script:FichiersEnbGta) { if ([IO.File]::Exists((Join-Path $base $n))) { $res.Add('@gta\' + $n) } }
+        foreach ($d in $Script:DossiersEnbGta) {
+            $dir = Join-Path $base $d
+            if ([IO.Directory]::Exists($dir)) {
+                foreach ($f in [IO.Directory]::GetFiles($dir, '*', [IO.SearchOption]::AllDirectories)) { $res.Add('@gta\' + $f.Substring($base.Length + 1)) }
+            }
+        }
+    }
+    return , $res
+}
+
+function Test-BasePropre([string]$FiveM) {
+    return @(Get-Couches $FiveM | Where-Object { $_.Etat.type -eq 'nettoyage' }).Count -gt 0
+}
+
+function New-CoucheNettoyage([string]$FiveM, [string]$Gta) {
+    $contenu = Get-ContenuANettoyer $FiveM $Gta
+    if ($contenu.Count -eq 0) { Write-Journal 'Installation propre : rien à mettre de côté.'; return }
+    if (@($contenu | Where-Object { $_.StartsWith('@gta\') }).Count -gt 0) { Assert-Ecriture $Gta }
+    Write-Journal "Installation propre : $($contenu.Count) anciens fichiers mis de côté (mods, ReShade, ENB)…"
+
+    $dCouches = Join-Path (Join-Path $FiveM $Script:NomEtat) 'couches'
+    [IO.Directory]::CreateDirectory($dCouches) | Out-Null
+    $max = 0
+    foreach ($d in (Get-ChildItem -LiteralPath $dCouches -Directory)) { $n = 0; if ([int]::TryParse($d.Name, [ref]$n) -and $n -gt $max) { $max = $n } }
+    $dCouche = Join-Path $dCouches ('{0:D4}' -f ($max + 1))
+    $dSauv = Join-Path $dCouche 'sauvegarde'
+    [IO.Directory]::CreateDirectory($dSauv) | Out-Null
+
+    $deplaces = New-Object Collections.Generic.List[string]
+    $etat = { [ordered]@{ nom = 'Anciens mods, ReShade et ENB'; version = ''; type = 'nettoyage'; date = (Get-Date -Format 'dd/MM/yyyy HH:mm');
+                          chemin_gta = [string]$Gta; ajoutes = @(); remplaces = $deplaces.ToArray() } }
+    $dossiers = New-Object Collections.Generic.HashSet[string]
+    $i = 0
+    try {
+        foreach ($cle in $contenu) {
+            $i++
+            $src = if ($cle.StartsWith('@gta\')) { [IO.Path]::Combine($Gta, $cle.Substring(5)) } else { [IO.Path]::Combine($FiveM, $cle) }
+            $dst = [IO.Path]::Combine($dSauv, $cle)
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            [IO.File]::SetAttributes($src, [IO.FileAttributes]::Normal)
+            [IO.File]::Move($src, $dst)
+            $deplaces.Add($cle)
+            $null = $dossiers.Add([IO.Path]::GetDirectoryName($src))
+            if ($i % 50 -eq 0 -or $i -eq $contenu.Count) { Set-Progression 60 "Mise de côté de l'ancien contenu  ·  $i sur $($contenu.Count)" }
+        }
+    } catch {
+        Write-Journal "Erreur pendant la mise de côté, retour à l'état précédent…"
+        & $etat | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $dCouche 'installe.json') -Encoding UTF8
+        try { Restore-Couche $FiveM $dCouche ([pscustomobject](& $etat)) } catch { }
+        throw
+    }
+    & $etat | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $dCouche 'installe.json') -Encoding UTF8
+
+    # Supprime les dossiers devenus vides (sauf mods et plugins eux-mêmes)
+    $garder = @((Join-Path $FiveM 'mods'), (Join-Path $FiveM 'plugins'), $FiveM.TrimEnd('\'), ([string]$Gta).TrimEnd('\'))
+    foreach ($d in ($dossiers | Sort-Object Length -Descending)) {
+        $cur = $d
+        while ($cur -and ($garder -notcontains $cur) -and [IO.Directory]::Exists($cur) -and [IO.Directory]::GetFileSystemEntries($cur).Count -eq 0) {
+            [IO.Directory]::Delete($cur)
+            $cur = [IO.Path]::GetDirectoryName($cur)
+        }
+    }
+}
+
+function Remove-CouchesAuDessusBase([string]$FiveM) {
+    # Retire les packs et mises à jour, mais garde la base propre si elle existe
+    Assert-CouchesModifiables $FiveM
+    while ($true) {
+        $couches = @(Get-Couches $FiveM)
+        if ($couches.Count -eq 0 -or $couches[-1].Etat.type -eq 'nettoyage') { break }
+        $null = Remove-DerniereCouche $FiveM
+    }
+}
+
+function Install-Pack($Pack, [string]$FiveM, [bool]$Propre = $false) {
+    Assert-FiveMFerme
+    # Vérifications avant de télécharger plusieurs Go pour rien
+    Assert-Ecriture $FiveM
+    Assert-CouchesModifiables $FiveM
+    $gta = Find-CheminGta $FiveM
+    if ($Pack.dossier_gta) {
+        if (-not $gta) { throw "Ce pack modifie le dossier de GTA V, mais celui-ci est introuvable. Lancez FiveM une fois puis réessayez." }
+        Assert-Ecriture $gta
+    }
+    if ($Propre -and -not (Test-BasePropre $FiveM) -and $gta) {
+        $contenu = Get-ContenuANettoyer $FiveM $gta
+        if (@($contenu | Where-Object { $_.StartsWith('@gta\') }).Count -gt 0) { Assert-Ecriture $gta }
+    }
+    $temp = Join-Path $env:TEMP ('PackGFX_' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    try {
+        Write-Journal "Téléchargement de « $($Pack.nom) » depuis Google Drive…"
+        $archive = Join-Path $temp 'pack.bin'
+        Receive-FichierDrive $Pack.lien $archive
+        Install-PackDepuisArchive $Pack $archive $FiveM $temp $Propre
+    } finally {
+        try { [IO.Directory]::Delete($temp, $true) } catch { }
+    }
+}
+
+function Install-PackDepuisArchive($Pack, [string]$Archive, [string]$FiveM, [string]$Temp, [bool]$Propre) {
+    # L'ancien pack n'est retiré qu'une fois le nouveau bien téléchargé
+    Set-Progression 60 'Retrait de l''installation précédente…'
+    if ($Propre -and -not (Test-BasePropre $FiveM)) {
+        Remove-ToutesCouches $FiveM
+        New-CoucheNettoyage $FiveM (Find-CheminGta $FiveM)
+    } else {
+        Remove-CouchesAuDessusBase $FiveM
+    }
+    Install-DepuisArchive @{ nom = [string]$Pack.nom; version = [string]$Pack.version; type = 'pack' } $Archive $FiveM $Temp 60
+}
+
+function Install-MiseAJour([string]$Fichier, [string]$FiveM) {
+    Assert-FiveMFerme
+    if (-not (Test-Path -LiteralPath $Fichier)) { throw "Fichier introuvable : $Fichier" }
+    $temp = Join-Path $env:TEMP ('PackGFX_' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    try {
+        $nom = [IO.Path]::GetFileNameWithoutExtension($Fichier)
+        Write-Journal "Installation de la mise à jour « $nom »…"
+        Install-DepuisArchive @{ nom = $nom; version = ''; type = 'maj' } $Fichier $FiveM $temp 0
+    } finally {
+        try { [IO.Directory]::Delete($temp, $true) } catch { }
+    }
+}
+
+# ---------------------------------------------------------------- QuantV
+# Procédure officielle QuantV pour FiveM (README fourni dans le zip) :
+#   1. retirer d3d11.dll / dxgi.dll / ReShade.asi de plugins   2. Part1 : mods + plugins
+#   3. Part2 : un seul dxgi.dll (NUI in-process GPU on = défaut, off = anciennes cartes GTX 1000)
+#   4. QV_Optionals : .rpf facultatifs (mods), presets visuels (plugins)   5. vider data\cache
+
+$Script:LibellesOptionsQuantV = @(
+    @{ Motif = '*blizzard*';     Nom = 'Neige et pluie (RP)';                 Desc = 'Blizzard avec neige, éclaircies avec pluie' },
+    @{ Motif = '*long draw*';    Nom = 'Longue distance et réflexions';       Desc = 'Baisse de FPS : seulement pour les PC puissants' },
+    @{ Motif = '*in fivem*';     Nom = 'Flou de mouvement en jeu';            Desc = 'Active le flou de mouvement dans FiveM' },
+    @{ Motif = '*r editor*';     Nom = 'Flou de mouvement (Rockstar Editor)'; Desc = 'Uniquement dans le Rockstar Editor' },
+    @{ Motif = '*vehshare*';     Nom = 'Véhicules HD';                        Desc = 'Pneus HD et plaques californiennes' },
+    @{ Motif = '*trainer*';      Nom = 'Trainer QuantV';                      Desc = 'Nécessite ScriptHookV autorisé par le serveur' }
+)
+
+function Get-InfosQuantV([string]$Zip) {
+    # Renvoie la structure d'un zip QuantV FiveM, ou $null si ce n'en est pas un
+    if ((Get-TypeArchive $Zip) -ne 'zip') { return $null }
+    $z = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        $noms = @($z.Entries | Where-Object { $_.Name -and -not (Test-FichierNote $_) } | ForEach-Object { $_.FullName.Replace('\', '/') })
+    } finally { $z.Dispose() }
+    if (-not ($noms | Where-Object { $_ -like 'Part1/FiveM_App_data/*' })) { return $null }
+
+    $variantes = New-Object Collections.Generic.List[string]
+    $options = New-Object Collections.Generic.List[string]
+    $presets = New-Object Collections.Generic.List[string]
+    foreach ($n in $noms) {
+        if ($n -match '^Part2/([^/]+)/FiveM_App_data/') { if (-not $variantes.Contains($Matches[1])) { $variantes.Add($Matches[1]) } }
+        elseif ($n -match '^QV_Optionals/(.+?)/FiveM_App_data/') { if (-not $options.Contains($Matches[1])) { $options.Add($Matches[1]) } }
+        elseif ($n -match '^QV_Optionals/- visual presets/([^/]+)/') { if (-not $presets.Contains($Matches[1])) { $presets.Add($Matches[1]) } }
+    }
+    $defaut = @($variantes | Where-Object { $_ -match 'default|\bon\b' } | Select-Object -First 1)
+    return [pscustomobject]@{
+        Variantes = @($variantes | ForEach-Object {
+            [pscustomobject]@{ Dossier = $_; Ancienne = ($_ -match '\boff\b|old'); Defaut = ($defaut -contains $_) } })
+        Options = @($options | ForEach-Object {
+            $d = $_; $lib = $Script:LibellesOptionsQuantV | Where-Object { $d.ToLower() -like $_.Motif } | Select-Object -First 1
+            [pscustomobject]@{ Dossier = $d; Nom = $(if ($lib) { $lib.Nom } else { $d.Split('/')[-1] }); Desc = $(if ($lib) { $lib.Desc } else { '' }) } })
+        Presets = @($presets | ForEach-Object { [pscustomobject]@{ Dossier = $_; Nom = ($_ -replace '^ReShade Preset - ', '') } })
+    }
+}
+
+function Get-CarteGraphique {
+    # 1. La carte réellement utilisée par le jeu (gta5_settings.xml de FiveM)
+    try {
+        if (Test-Path -LiteralPath $Script:FichierReglages) {
+            $doc = New-Object Xml.XmlDocument
+            $doc.Load($Script:FichierReglages)
+            $n = $doc.SelectSingleNode('/Settings/VideoCardDescription')
+            if ($n -and $n.InnerText.Trim()) { return $n.InnerText.Trim() }
+        }
+    } catch { }
+    # 2. Sinon Windows : carte dédiée en priorité (NVIDIA, puis AMD), jamais le pilote de base
+    try {
+        $cartes = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name } |
+                    Where-Object { $_ -and $_ -notmatch 'Microsoft Basic|Remote|Virtual|Parsec' })
+        foreach ($motif in 'NVIDIA|GeForce', 'Radeon RX|Radeon Pro|AMD', '.') {
+            $c = $cartes | Where-Object { $_ -match $motif } | Select-Object -First 1
+            if ($c) { return $c }
+        }
+    } catch { }
+    return $null
+}
+
+function Test-CarteAncienne([string]$Nom) {
+    # Le README de QuantV cite la série GeForce GTX 1000 comme "ancienne" (Part2 : NUI in-process GPU off).
+    # On y classe donc les GeForce 10xx et plus anciennes (GTX/GT 9xx, 7xx...). Tout le reste garde le choix par défaut.
+    if ($Nom -match '\bGTX?\s*(\d{3,4})\b') {
+        $n = [int]$Matches[1]
+        return ($n -lt 1100)
+    }
+    return $false
+}
+
+function Test-ReShadeAutorise([string]$FiveM) {
+    # QuantV : ReShade doit être autorisé dans CitizenFX.ini ([Addons] ReShade5=ID:...)
+    $ini = Join-Path $FiveM 'CitizenFX.ini'
+    if (-not (Test-Path -LiteralPath $ini)) { return $false }
+    return [bool](Get-Content -LiteralPath $ini -Encoding UTF8 | Where-Object { $_ -match '^\s*ReShade\d*\s*=\s*ID:' })
+}
+
+function Install-QuantV([string]$Zip, [string]$FiveM, [hashtable]$Choix) {
+    # $Choix : Variante (dossier Part2), Options (dossiers QV_Optionals), Preset (dossier ou $null), Cache (bool)
+    Assert-FiveMFerme
+    Assert-Ecriture $FiveM
+    $z = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        $sources = @{}
+        foreach ($e in $z.Entries) { if ($e.Name -and -not (Test-FichierNote $e)) { $sources[$e.FullName.Replace('\', '/')] = $e } }
+
+        $prefixes = New-Object Collections.Generic.List[string]
+        $prefixes.Add('Part1/FiveM_App_data/')
+        if ($Choix.Variante) { $prefixes.Add("Part2/$($Choix.Variante)/FiveM_App_data/") }
+        foreach ($o in @($Choix.Options)) { if ($o) { $prefixes.Add("QV_Optionals/$o/FiveM_App_data/") } }
+        $prefixePreset = if ($Choix.Preset) { "QV_Optionals/- visual presets/$($Choix.Preset)/" } else { $null }
+
+        $liste = New-Object Collections.Generic.List[object]
+        foreach ($n in $sources.Keys) {
+            $rel = $null; $ordre = 0
+            for ($k = 0; $k -lt $prefixes.Count; $k++) {
+                if ($n.StartsWith($prefixes[$k], [StringComparison]::OrdinalIgnoreCase)) { $rel = $n.Substring($prefixes[$k].Length); $ordre = $k; break }
+            }
+            if (-not $rel -and $prefixePreset -and $n.StartsWith($prefixePreset, [StringComparison]::OrdinalIgnoreCase)) {
+                $rel = 'plugins/' + $n.Substring($prefixePreset.Length)   # presets ReShade : dans plugins
+                $ordre = 999
+            }
+            if ($rel) { $liste.Add([pscustomobject]@{ Source = $n; Cible = 'fivem'; Rel = $rel.Replace('/', '\'); Ordre = $ordre }) }
+        }
+        # Ordre de la procédure : Part1, puis Part2, puis options, puis preset (qui doit gagner sur Part1)
+        $fichiers = New-Object Collections.Generic.List[object]
+        foreach ($f in ($liste | Sort-Object Ordre)) { $fichiers.Add($f) }
+        if ($fichiers.Count -eq 0) { throw 'Aucun fichier QuantV à installer dans ce zip.' }
+        $total = 0L; foreach ($f in $fichiers) { $total += $sources[$f.Source].Length }
+        Assert-EspaceLibre $FiveM ($total + 256MB) 'l''installation'
+
+        $nom = [IO.Path]::GetFileNameWithoutExtension($Zip)
+        Write-Journal ("QuantV : Part1{0}, {1} option(s){2}." -f $(if ($Choix.Variante) { " + Part2 ($($Choix.Variante))" } else { '' }), @($Choix.Options).Count, $(if ($Choix.Preset) { ", preset $($Choix.Preset)" } else { '' }))
+        $plan = [pscustomobject]@{ Fichiers = $fichiers; Ignores = @() }
+        # Étape 1 de la procédure officielle : l'ancien ReShade est mis de côté (restaurable)
+        Install-Plan @{ nom = $nom; version = ''; type = 'maj' } $plan $sources $true $FiveM $null 0 @('plugins\d3d11.dll', 'plugins\dxgi.dll', 'plugins\ReShade.asi')
+    } finally { $z.Dispose() }
+
+    if ($Choix.Cache) {
+        Write-Journal 'Nettoyage du cache (recommandé par QuantV)…'
+        $null = Clear-CacheFiveM $FiveM
+    }
+}
+
+# ---------------------------------------------------------------- Paramètres graphiques
+
+function Get-ReglagesActuels {
+    if (-not (Test-Path -LiteralPath $Script:FichierReglages)) { return $null }
+    $doc = New-Object Xml.XmlDocument
+    $doc.Load($Script:FichierReglages)
+    $r = @{}
+    foreach ($def in $Script:DefReglages) {
+        $n = $doc.SelectSingleNode("/Settings/$($def.Section)/$($def.Cle)")
+        if ($n -and $n.Attributes['value']) { $r[$def.Cle] = $n.Attributes['value'].Value }
+    }
+    return $r
+}
+
+function Get-SauvegardesReglages {
+    if (-not (Test-Path -LiteralPath $Script:DossierSauvRegl)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Script:DossierSauvRegl -Filter 'gta5_settings_*.xml' | Sort-Object Name -Descending)
+}
+
+function Save-Reglages([hashtable]$Valeurs) {
+    Assert-FiveMFerme
+    if (-not (Test-Path -LiteralPath $Script:FichierReglages)) {
+        throw 'Fichier de paramètres FiveM introuvable. Lancez FiveM une fois puis réessayez.'
+    }
+    # Sauvegarde avant modification
+    [IO.Directory]::CreateDirectory($Script:DossierSauvRegl) | Out-Null
+    $sauv = Join-Path $Script:DossierSauvRegl ('gta5_settings_{0}.xml' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    Copy-Item -LiteralPath $Script:FichierReglages -Destination $sauv -Force
+
+    $doc = New-Object Xml.XmlDocument
+    $doc.PreserveWhitespace = $true
+    $doc.Load($Script:FichierReglages)
+    foreach ($def in $Script:DefReglages) {
+        if (-not $Valeurs.ContainsKey($def.Cle)) { continue }
+        $section = $doc.SelectSingleNode("/Settings/$($def.Section)")
+        if (-not $section) { continue }
+        $n = $section.SelectSingleNode($def.Cle)
+        if (-not $n) {
+            $n = $doc.CreateElement($def.Cle)
+            $null = $section.AppendChild($n)
+        }
+        $n.SetAttribute('value', [string]$Valeurs[$def.Cle])
+    }
+    $sw = New-Object IO.StreamWriter($Script:FichierReglages, $false, (New-Object Text.UTF8Encoding $false))
+    try { $doc.Save($sw) } finally { $sw.Close() }
+    Write-Journal "Paramètres graphiques enregistrés (sauvegarde : $([IO.Path]::GetFileName($sauv)))."
+}
+
+function Restore-Reglages {
+    Assert-FiveMFerme
+    $s = @(Get-SauvegardesReglages)
+    if ($s.Count -eq 0) { return $false }
+    Copy-Item -LiteralPath $s[0].FullName -Destination $Script:FichierReglages -Force
+    Remove-Item -LiteralPath $s[0].FullName -Force
+    Write-Journal 'Paramètres graphiques précédents restaurés.'
+    return $true
+}
+
+# ---------------------------------------------------------------- Cache
+
+function Get-TailleDossier([string]$Dossier) {
+    if (-not [IO.Directory]::Exists($Dossier)) { return 0L }
+    $t = 0L
+    try {
+        foreach ($f in (New-Object IO.DirectoryInfo($Dossier)).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $t += $f.Length }
+    } catch { }
+    return $t
+}
+
+function Clear-CacheFiveM([string]$FiveM) {
+    Assert-FiveMFerme
+    $avant = 0L; $echecs = 0
+    $entrees = @()
+    foreach ($c in $Script:DossiersCache) {
+        $d = [IO.Path]::Combine($FiveM, 'data', $c.Nom)
+        if ([IO.Directory]::Exists($d)) {
+            $avant += Get-TailleDossier $d
+            $entrees += [IO.Directory]::GetFileSystemEntries($d)
+        }
+    }
+    $nb = $entrees.Count; $i = 0
+    foreach ($e in $entrees) {
+        $i++
+        try {
+            if ([IO.Directory]::Exists($e)) { [IO.Directory]::Delete($e, $true) } else { [IO.File]::Delete($e) }
+        } catch { $echecs++ }
+        Set-Progression (($i / [Math]::Max(1, $nb)) * 100) ("Nettoyage  ·  $i sur $nb éléments")
+    }
+    $apres = 0L
+    foreach ($c in $Script:DossiersCache) { $apres += Get-TailleDossier ([IO.Path]::Combine($FiveM, 'data', $c.Nom)) }
+    Write-Journal ("Cache vidé : {0} libérés." -f (Format-Taille ($avant - $apres)))
+    if ($echecs -gt 0) { Write-Journal "$echecs élément(s) n'ont pas pu être supprimés (en cours d'utilisation)." }
+    return ($avant - $apres)
+}
+
+if ($ChargerSeulement) { return }
+
+# ---------------------------------------------------------------- Interface (WPF)
+
+$Script:Xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="__TITRE__" Width="1020" Height="700"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="__ACCENT__"/>
+    <SolidColorBrush x:Key="Fond" Color="#1C1C1E"/>
+    <SolidColorBrush x:Key="Carte" Color="#2C2C2E"/>
+    <SolidColorBrush x:Key="Texte" Color="#F5F5F7"/>
+    <SolidColorBrush x:Key="Texte2" Color="#98989F"/>
+    <SolidColorBrush x:Key="Separateur" Color="#3A3A3C"/>
+    <FontFamily x:Key="Icones">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+    <Style x:Key="Pilule" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="{StaticResource Accent}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="26,9"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.88"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Secondaire" TargetType="Button" BasedOn="{StaticResource Pilule}">
+      <Setter Property="Background" Value="#3A3A3C"/>
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+    </Style>
+
+    <Style x:Key="Lien" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="Transparent" Padding="6,4">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.75"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.35"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Feu" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid Background="Transparent">
+              <Ellipse Width="12" Height="12" Fill="{TemplateBinding Background}" Stroke="#33000000" StrokeThickness="0.5"/>
+              <TextBlock x:Name="t" Text="{TemplateBinding Content}" FontSize="9" FontWeight="Bold" Foreground="#99000000"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0" Visibility="Hidden"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="Visibility" Value="Visible"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Interrupteur" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="piste" Width="46" Height="28" CornerRadius="14" Background="#48484A">
+              <Ellipse x:Name="bouton" Width="24" Height="24" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0">
+                <Ellipse.Effect>
+                  <DropShadowEffect BlurRadius="4" ShadowDepth="1" Direction="270" Opacity="0.3"/>
+                </Ellipse.Effect>
+              </Ellipse>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="piste" Property="Background" Value="#30D158"/>
+                <Setter TargetName="bouton" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="bouton" Property="Margin" Value="0,0,2,0"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Segment" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" CornerRadius="6" Padding="11,4" Margin="1" Background="Transparent">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="SegmentAccent" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" CornerRadius="8" Padding="10,8" Margin="1" Background="Transparent">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#3A3A3C"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" CornerRadius="8" Padding="10,7" Margin="0,1" Background="Transparent">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#262628"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ProgressBar">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Grid>
+              <Border x:Name="PART_Track" CornerRadius="3" Background="#3A3A3C"/>
+              <Border x:Name="PART_Indicator" CornerRadius="3" Background="{StaticResource Accent}" HorizontalAlignment="Left"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="6"/>
+      <Setter Property="MinWidth" Value="6"/>
+      <Setter Property="Margin" Value="0,4,4,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border CornerRadius="3" Background="#50FFFFFF"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="TitrePage" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="28"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="{StaticResource Texte}"/>
+    </Style>
+    <Style x:Key="SousTitrePage" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{StaticResource Texte2}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="0,3,0,0"/>
+    </Style>
+    <Style x:Key="Rubrique" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{StaticResource Texte2}"/>
+      <Setter Property="Margin" Value="6,24,0,7"/>
+    </Style>
+  </Window.Resources>
+
+  <Border Margin="18" CornerRadius="14" Background="{StaticResource Fond}" BorderBrush="#3A3A3C" BorderThickness="1">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55" Color="Black"/>
+    </Border.Effect>
+    <Grid x:Name="Racine">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="270"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Barre latérale -->
+      <Border x:Name="Cote" Grid.Column="0" CornerRadius="13,0,0,13" Background="#161618" BorderBrush="#2A2A2C" BorderThickness="0,0,1,0">
+        <DockPanel Margin="16,14,12,16">
+          <Grid DockPanel.Dock="Top">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="BtnFermer"  Style="{StaticResource Feu}" Background="#FF5F57" Content="×" ToolTip="Fermer"/>
+              <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Content="–" ToolTip="Réduire" Margin="8,0,0,0"/>
+              <Button Style="{StaticResource Feu}" Background="#28C840" Content="+" Margin="8,0,0,0"/>
+            </StackPanel>
+            <Button x:Name="BtnAide" Style="{StaticResource Lien}" HorizontalAlignment="Right" ToolTip="Revoir le tutoriel" Margin="0,-4,0,-4">
+              <Border Width="22" Height="22" CornerRadius="11" Background="#2C2C2E">
+                <TextBlock Text="?" FontSize="12" FontWeight="Bold" Foreground="#98989F" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </Button>
+          </Grid>
+
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,22,0,0">
+            <Border x:Name="LogoPetit" Width="50" Height="50" CornerRadius="12" Background="#2C2C2E"/>
+            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+              <TextBlock x:Name="TxtTitre" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+              <TextBlock x:Name="TxtSousTitre" FontSize="12" Foreground="{StaticResource Texte2}"/>
+            </StackPanel>
+          </StackPanel>
+
+          <Border DockPanel.Dock="Bottom" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11">
+            <StackPanel>
+              <TextBlock Text="ACTUELLEMENT INSTALLÉ" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+              <TextBlock x:Name="TxtInstalle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+              <TextBlock x:Name="TxtInstalleDate" FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,1,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+
+          <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,12">
+            <TextBlock Text="Outils" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,0,0,6"/>
+            <ListBox x:Name="ListeOutils" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="24" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </StackPanel>
+
+          <TextBlock DockPanel.Dock="Top" Text="Packs" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,22,0,6"/>
+
+          <ListBox x:Name="ListePacks" Background="Transparent" BorderThickness="0" Margin="0,0,0,12"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Hidden">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <TextBlock Text="{Binding Nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Text="{Binding Sous}" FontSize="11" Foreground="White" Opacity="0.55" Margin="0,1,0,0"/>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+
+      <!-- Contenu -->
+      <Grid Grid.Column="1">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="Pages" Margin="0,40,0,0">
+
+          <!-- Page : pack -->
+          <ScrollViewer x:Name="PagePack" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="30,0,30,26">
+              <!-- Bannière : visuel entier au centre, sur un fond flou du même visuel -->
+              <Border Height="260" CornerRadius="16" Background="#2C2C2E">
+                <Border.Effect>
+                  <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.4" Color="Black"/>
+                </Border.Effect>
+                <Grid x:Name="HeroGrille">
+                  <Border x:Name="HeroFond" Margin="-80">
+                    <Border.Effect>
+                      <BlurEffect Radius="60" KernelType="Gaussian" RenderingBias="Performance"/>
+                    </Border.Effect>
+                  </Border>
+                  <Rectangle Fill="#40000000"/>
+                  <Border x:Name="HeroCouverture" Height="220" Width="220" CornerRadius="12"
+                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border.Effect>
+                      <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55" Color="Black"/>
+                    </Border.Effect>
+                  </Border>
+                </Grid>
+              </Border>
+              <Grid Margin="0,22,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="TxtNomPack" Style="{StaticResource TitrePage}" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                </StackPanel>
+                <Button x:Name="BtnInstaller" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" VerticalAlignment="Center"/>
+              </Grid>
+              <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="21"/>
+
+              <Border CornerRadius="12" Background="{StaticResource Carte}" Margin="0,22,0,0">
+                <StackPanel>
+                  <Grid Margin="16,12,12,12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="Dossier FiveM" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                      <TextBlock x:Name="TxtChemin" FontSize="12" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button x:Name="BtnOuvrir" Grid.Column="1" Style="{StaticResource Lien}" Content="Ouvrir" Margin="12,0,4,0"/>
+                    <Button x:Name="BtnParcourir" Grid.Column="2" Style="{StaticResource Lien}" Content="Modifier…"/>
+                  </Grid>
+                  <Border Height="1" Background="{StaticResource Separateur}" Margin="16,0,0,0"/>
+                  <StackPanel x:Name="LignePropre" Visibility="Collapsed">
+                    <Grid Margin="16,12,14,12">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel Margin="0,0,16,0">
+                        <TextBlock x:Name="TxtPropre" Text="Installation propre" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                        <TextBlock x:Name="TxtPropreSous" FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="ChkPropre" Grid.Column="1" Style="{StaticResource Interrupteur}" IsChecked="True" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Border Height="1" Background="{StaticResource Separateur}" Margin="16,0,0,0"/>
+                  </StackPanel>
+                  <Grid Margin="16,12,12,12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="Un souci après l'installation ?" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                      <TextBlock Text="Revenez en arrière depuis les sauvegardes." FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button x:Name="BtnVersSauvegardes" Grid.Column="1" Style="{StaticResource Lien}" Content="Sauvegardes"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Page : QuantV update -->
+          <ScrollViewer x:Name="PageImport" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <TextBlock Text="QuantV update" Style="{StaticResource TitrePage}"/>
+              <TextBlock Text="Installez une mise à jour QuantV en suivant la procédure officielle, ou tout autre pack fourni en .zip." Style="{StaticResource SousTitrePage}"/>
+              <Grid x:Name="ZoneDepot" Height="250" Margin="0,22,0,0" AllowDrop="True" Background="Transparent">
+                <Rectangle x:Name="CadreDepot" RadiusX="16" RadiusY="16" Stroke="#48484A" StrokeThickness="1.5" StrokeDashArray="5 4" Fill="#161618"/>
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                  <TextBlock Text="&#xE898;" FontFamily="{StaticResource Icones}" FontSize="40" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
+                  <TextBlock x:Name="TxtDepot" Text="Déposez le fichier de la mise à jour ici" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Texte}" HorizontalAlignment="Center" Margin="0,16,0,0" TextTrimming="CharacterEllipsis" MaxWidth="560"/>
+                  <TextBlock x:Name="TxtDepotSous" Text="Fichier .zip (ou .rar / .7z si 7-Zip est installé)" FontSize="12" Foreground="{StaticResource Texte2}" HorizontalAlignment="Center" Margin="0,4,0,16"/>
+                  <Button x:Name="BtnChoisirFichier" Style="{StaticResource Secondaire}" Content="Choisir un fichier…" HorizontalAlignment="Center" FontSize="13" Padding="18,7"/>
+                </StackPanel>
+              </Grid>
+              <StackPanel x:Name="ZoneQuantV" Visibility="Collapsed">
+                <TextBlock Text="OPTIONS QUANTV" Style="{StaticResource Rubrique}"/>
+                <Border CornerRadius="12" Background="{StaticResource Carte}">
+                  <StackPanel x:Name="ListeOptionsQuantV"/>
+                </Border>
+              </StackPanel>
+              <Grid Margin="0,20,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TxtNoteImport" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" LineHeight="18"
+                           Text="La mise à jour s'installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l'annuler à tout moment depuis Sauvegardes."/>
+                <Button x:Name="BtnInstallerMaj" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" Margin="20,0,0,0" IsEnabled="False"/>
+              </Grid>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Page : paramètres graphiques -->
+          <ScrollViewer x:Name="PageReglages" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Paramètres graphiques" Style="{StaticResource TitrePage}"/>
+                  <TextBlock x:Name="TxtReglagesSous" Text="Une sauvegarde est faite avant chaque modification." Style="{StaticResource SousTitrePage}"/>
+                </StackPanel>
+                <Button x:Name="BtnAppliquer" Grid.Column="1" Style="{StaticResource Pilule}" Content="Appliquer" MinWidth="120" VerticalAlignment="Center"/>
+              </Grid>
+              <TextBlock Text="PRÉRÉGLAGE" Style="{StaticResource Rubrique}"/>
+              <Border Background="{StaticResource Carte}" CornerRadius="10" Padding="3">
+                <UniformGrid x:Name="Presets" Rows="1"/>
+              </Border>
+              <TextBlock Text="DÉTAIL" Style="{StaticResource Rubrique}"/>
+              <Border CornerRadius="12" Background="{StaticResource Carte}">
+                <StackPanel x:Name="ListeReglages"/>
+              </Border>
+              <Grid Margin="0,12,0,0">
+                <Button x:Name="BtnAnnulerReglages" Style="{StaticResource Lien}" Content="Annuler la dernière modification" HorizontalAlignment="Left"/>
+                <TextBlock x:Name="TxtSauvReglages" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Texte2}"/>
+              </Grid>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Page : cache -->
+          <ScrollViewer x:Name="PageCache" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Nettoyage du cache" Style="{StaticResource TitrePage}"/>
+                  <TextBlock Text="Règle la plupart des bugs de textures et de chargement, surtout après un changement de pack." Style="{StaticResource SousTitrePage}"/>
+                </StackPanel>
+                <Button x:Name="BtnViderCache" Grid.Column="1" Style="{StaticResource Pilule}" Background="#FF453A" Content="Vider le cache" VerticalAlignment="Center" Margin="16,0,0,0"/>
+              </Grid>
+              <Border CornerRadius="12" Background="{StaticResource Carte}" Margin="0,24,0,0">
+                <StackPanel x:Name="ListeCache"/>
+              </Border>
+              <TextBlock x:Name="TxtCacheTotal" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="6,14,0,0"/>
+              <TextBlock FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,6,0,0" LineHeight="18"
+                         Text="Vos fichiers de jeu (game-storage), vos réglages et vos packs ne sont pas touchés. FiveM recrée le cache tout seul : le premier chargement sur un serveur sera simplement un peu plus long."/>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Page : sauvegardes -->
+          <ScrollViewer x:Name="PageSauvegardes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,0,30,26">
+              <TextBlock Text="Sauvegardes" Style="{StaticResource TitrePage}"/>
+              <TextBlock Text="Revenez en arrière si un pack ou une mise à jour fait bugger le jeu." Style="{StaticResource SousTitrePage}"/>
+              <TextBlock Text="INSTALLATIONS" Style="{StaticResource Rubrique}"/>
+              <Border CornerRadius="12" Background="{StaticResource Carte}">
+                <StackPanel x:Name="ListeCouches"/>
+              </Border>
+              <Grid Margin="0,10,0,0">
+                <Button x:Name="BtnAnnulerDerniere" Style="{StaticResource Lien}" Content="Annuler la dernière installation" HorizontalAlignment="Left"/>
+                <Button x:Name="BtnToutRestaurer" Style="{StaticResource Lien}" Foreground="#FF453A" Content="Tout restaurer (graphismes d'origine)" HorizontalAlignment="Right"/>
+              </Grid>
+              <TextBlock Text="PARAMÈTRES GRAPHIQUES" Style="{StaticResource Rubrique}"/>
+              <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12,12,12">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <TextBlock x:Name="TxtSauvRegl2" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                    <TextBlock x:Name="TxtSauvRegl2Sous" FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                  <Button x:Name="BtnRestaurerReglages" Grid.Column="1" Style="{StaticResource Lien}" Content="Restaurer"/>
+                </Grid>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- Progression globale -->
+        <Border x:Name="ZoneProgression" Grid.Row="1" Margin="30,0,30,20" Visibility="Collapsed">
+          <StackPanel>
+            <ProgressBar x:Name="Barre" Height="6" Maximum="100"/>
+            <Grid Margin="0,6,0,0">
+              <TextBlock x:Name="TxtStatut" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,150,0"/>
+              <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Afficher les détails" FontSize="12" HorizontalAlignment="Right"/>
+            </Grid>
+            <Border x:Name="ZoneLog" CornerRadius="10" Background="#161618" Margin="0,6,0,0" Visibility="Collapsed">
+              <TextBox x:Name="TxtLog" Height="100" IsReadOnly="True" Background="Transparent" BorderThickness="0"
+                       Foreground="#98989F" FontFamily="Cascadia Mono, Consolas" FontSize="11" Padding="10"
+                       VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"/>
+            </Border>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Tutoriel (premier lancement) : voile avec un trou autour de l'élément expliqué -->
+      <Grid x:Name="Tuto" Grid.ColumnSpan="2" Visibility="Collapsed">
+        <Path x:Name="TutoMasque" Fill="#B8000000"/>
+        <Border x:Name="TutoHalo" BorderBrush="{StaticResource Accent}" BorderThickness="2" CornerRadius="10"
+                HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"/>
+        <Border x:Name="TutoCarte" Width="350" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1"
+                Padding="22,20,20,18" HorizontalAlignment="Left" VerticalAlignment="Top">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="40" ShadowDepth="10" Direction="270" Opacity="0.6" Color="Black"/>
+          </Border.Effect>
+          <StackPanel>
+            <Border x:Name="TutoLogo" Width="64" Height="64" CornerRadius="15" HorizontalAlignment="Left" Margin="0,0,0,16" Background="#3A3A3C"/>
+            <TextBlock x:Name="TutoEtape" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+            <TextBlock x:Name="TutoTitre" FontSize="18" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock x:Name="TutoTexte" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="19"/>
+            <Grid Margin="0,18,0,0">
+              <StackPanel x:Name="TutoPoints" Orientation="Horizontal" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="TutoPasser" Style="{StaticResource Lien}" Foreground="#98989F" Content="Passer" Margin="0,0,6,0"/>
+                <Button x:Name="TutoPrecedent" Style="{StaticResource Secondaire}" Content="Retour" FontSize="13" Padding="14,6"/>
+                <Button x:Name="TutoSuivant" Style="{StaticResource Pilule}" Content="Suivant" FontSize="13" Padding="18,6" Margin="8,0,0,0"/>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Alerte -->
+      <Border x:Name="Voile" Grid.ColumnSpan="2" CornerRadius="13" Background="#A6000000" Visibility="Collapsed">
+        <Border Width="340" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Padding="22,24,22,20">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="40" ShadowDepth="10" Direction="270" Opacity="0.6" Color="Black"/>
+          </Border.Effect>
+          <StackPanel>
+            <Border x:Name="LogoAlerte" Width="60" Height="60" CornerRadius="14" HorizontalAlignment="Center" Background="#3A3A3C"/>
+            <TextBlock x:Name="AlerteTitre" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Texte}"
+                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
+            <TextBlock x:Name="AlerteMessage" FontSize="12.5" Foreground="{StaticResource Texte2}"
+                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="18"/>
+            <Grid Margin="0,20,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Button x:Name="AlerteNon" Grid.Column="0" Style="{StaticResource Secondaire}" Content="Annuler" Padding="10,8"/>
+              <Button x:Name="AlerteOui" Grid.Column="2" Style="{StaticResource Pilule}" Content="OK" Padding="10,8"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Border>
+    </Grid>
+  </Border>
+</Window>
+'@
+
+function New-ImageBrush([string]$Chemin, [int]$Largeur = 0) {
+    if (-not $Chemin -or -not (Test-Path -LiteralPath $Chemin)) { return $null }
+    try {
+        $bi = New-Object Windows.Media.Imaging.BitmapImage
+        $bi.BeginInit()
+        $bi.CacheOption = 'OnLoad'
+        if ($Largeur -gt 0) { $bi.DecodePixelWidth = $Largeur }
+        $bi.UriSource = New-Object Uri($Chemin)
+        $bi.EndInit()
+        $bi.Freeze()
+        $b = New-Object Windows.Media.ImageBrush($bi)
+        $b.Stretch = 'UniformToFill'
+        return $b
+    } catch { return $null }
+}
+
+function Get-ImageApercu([string]$Lien) {
+    # Chemin local de l'image d'aperçu d'un pack (téléchargée et mise en cache)
+    if (-not $Lien) { return $null }
+    if ($Lien -notmatch '://') {
+        # Image fournie avec l'application (ex. "images/california.png")
+        $local = Join-Path $PSScriptRoot $Lien
+        if (Test-Path -LiteralPath $local) { return $local } else { return $null }
+    }
+    try {
+        $id = Get-DriveId $Lien
+        $url = $Lien
+        if ($id -and $Lien -match 'google\.com') { $url = "https://drive.usercontent.google.com/download?id=$id&export=download" }
+        $cle = if ($id) { $id } else { [Math]::Abs($Lien.GetHashCode()).ToString() }
+        $cache = Join-Path $env:TEMP ("PackGFX_apercu_$cle.img")
+        if (-not (Test-Path -LiteralPath $cache)) {
+            $wc = New-Object Net.WebClient
+            $wc.Headers['User-Agent'] = 'Mozilla/5.0'
+            $wc.DownloadFile($url, $cache)
+        }
+        return $cache
+    } catch { return $null }
+}
+
+function New-Texte([string]$Texte, [double]$Taille = 13, [string]$Poids = 'Normal', [string]$Couleur = '#F5F5F7') {
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $Texte
+    $t.FontSize = $Taille
+    $t.FontWeight = [Windows.FontWeights]::$Poids
+    $t.Foreground = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($Couleur))
+    $t.TextTrimming = 'CharacterEllipsis'
+    return $t
+}
+
+function New-Separateur {
+    $s = New-Object Windows.Controls.Border
+    $s.Height = 1
+    $s.Margin = '16,0,0,0'
+    $s.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+    return $s
+}
+
+function New-Ligne([string]$Titre, [string]$Sous, $Droite) {
+    # Ligne de carte façon Réglages iOS : titre + sous-titre à gauche, élément à droite
+    $g = New-Object Windows.Controls.Grid
+    $g.Margin = '16,10,12,10'
+    $c1 = New-Object Windows.Controls.ColumnDefinition; $c1.Width = '*'
+    $c2 = New-Object Windows.Controls.ColumnDefinition; $c2.Width = 'Auto'
+    $g.ColumnDefinitions.Add($c1); $g.ColumnDefinitions.Add($c2)
+    $sp = New-Object Windows.Controls.StackPanel
+    $sp.VerticalAlignment = 'Center'
+    $null = $sp.Children.Add((New-Texte $Titre 13 'SemiBold'))
+    if ($Sous) {
+        $t2 = New-Texte $Sous 12 'Normal' '#98989F'
+        $t2.Margin = '0,2,0,0'
+        $null = $sp.Children.Add($t2)
+    }
+    $null = $g.Children.Add($sp)
+    if ($Droite) {
+        [Windows.Controls.Grid]::SetColumn($Droite, 1)
+        $Droite.VerticalAlignment = 'Center'
+        $null = $g.Children.Add($Droite)
+    }
+    return $g
+}
+
+function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false, [string]$Oui = 'OK') {
+    $C = $Script:C
+    $C.AlerteTitre.Text = $Titre
+    $C.AlerteMessage.Text = $Message
+    $C.AlerteOui.Content = $Oui
+    if ($Question) {
+        $C.AlerteNon.Visibility = 'Visible'
+        [Windows.Controls.Grid]::SetColumn($C.AlerteOui, 2)
+        [Windows.Controls.Grid]::SetColumnSpan($C.AlerteOui, 1)
+    } else {
+        $C.AlerteNon.Visibility = 'Collapsed'
+        [Windows.Controls.Grid]::SetColumn($C.AlerteOui, 0)
+        [Windows.Controls.Grid]::SetColumnSpan($C.AlerteOui, 3)
+    }
+    $C.Voile.Visibility = 'Visible'
+    if (-not $Script:Fenetre.IsVisible) { return $true }
+    $Script:ReponseAlerte = $false
+    $Script:CadreAlerte = New-Object Windows.Threading.DispatcherFrame
+    [Windows.Threading.Dispatcher]::PushFrame($Script:CadreAlerte)
+    $C.Voile.Visibility = 'Collapsed'
+    return $Script:ReponseAlerte
+}
+
+# ---- Navigation
+
+function Show-Page([string]$Nom) {
+    $C = $Script:C
+    foreach ($p in 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes') {
+        $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
+    }
+    $C[$Nom].ScrollToTop()
+    switch ($Nom) {
+        'PageReglages'    { Update-PageReglages }
+        'PageCache'       { Update-PageCache }
+        'PageSauvegardes' { Update-PageSauvegardes }
+    }
+}
+
+function Select-Outil([string]$Page) {
+    $i = [array]::IndexOf(@($Script:Outils | ForEach-Object { $_.Page }), $Page)
+    $Script:C.ListeOutils.SelectedIndex = $i
+}
+
+# ---- Barre latérale et page pack
+
+function Update-Installe {
+    $C = $Script:C
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    if (-not $Script:CheminFiveM) {
+        $C.TxtInstalle.Text = 'FiveM introuvable'
+        $C.TxtInstalleDate.Text = 'Indiquez le dossier dans la page du pack'
+    } elseif ($couches.Count -eq 0) {
+        $C.TxtInstalle.Text = 'Graphismes d''origine'
+        $C.TxtInstalleDate.Text = 'Aucun pack installé'
+    } else {
+        $packs = @($couches | Where-Object { $_.Etat.type -eq 'pack' })
+        $majs = @($couches | Where-Object { $_.Etat.type -eq 'maj' })
+        $propre = @($couches | Where-Object { $_.Etat.type -eq 'nettoyage' }).Count -gt 0
+        $base = if ($packs.Count -gt 0) { $e = $packs[-1].Etat; if ($e.version) { "$($e.nom) $($e.version)" } else { $e.nom } }
+                elseif ($propre) { 'Base propre' } else { 'Graphismes d''origine' }
+        $C.TxtInstalle.Text = $base
+        $C.TxtInstalleDate.Text = if ($majs.Count -gt 0) {
+            '+ {0} mise{1} à jour  ·  {2}' -f $majs.Count, $(if ($majs.Count -gt 1) { 's' } else { '' }), $couches[-1].Etat.date
+        } elseif ($packs.Count -eq 0) { 'Aucun pack installé' }
+        else { "Depuis le $($couches[-1].Etat.date)" }
+    }
+    Update-LignePropre
+    $C.TxtChemin.Text = if ($Script:CheminFiveM) { $Script:CheminFiveM } else { 'Introuvable : cliquez sur Modifier…' }
+
+    $i = $Script:IndexPack
+    if ($i -ge 0 -and -not $Script:Occupe) {
+        $p = $Script:Packs[$i]
+        $installe = @($couches | Where-Object { $_.Etat.type -eq 'pack' -and $_.Etat.nom -eq $p.nom }).Count -gt 0
+        $C.BtnInstaller.Content = if ($installe) { 'Réinstaller' } else { 'Installer' }
+    }
+}
+
+function Update-LignePropre {
+    # Option "Installation propre" : visible seulement s'il y a d'anciens fichiers à mettre de côté
+    $C = $Script:C
+    $Script:NbANettoyer = 0
+    if (-not $Script:CheminFiveM) { $C.LignePropre.Visibility = 'Collapsed'; return }
+    if (Test-BasePropre $Script:CheminFiveM) {
+        $C.LignePropre.Visibility = 'Visible'
+        $C.ChkPropre.Visibility = 'Collapsed'
+        $C.TxtPropre.Text = 'Base propre active'
+        $C.TxtPropreSous.Text = 'Vos anciens mods, ReShade et ENB sont mis de côté. « Tout restaurer » dans Sauvegardes les remet en place.'
+        return
+    }
+    $contenu = Get-ContenuANettoyer $Script:CheminFiveM (Find-CheminGta $Script:CheminFiveM)
+    $suivis = @(Get-Couches $Script:CheminFiveM).Count -gt 0
+    if ($contenu.Count -eq 0) { $C.LignePropre.Visibility = 'Collapsed'; return }
+    $Script:NbANettoyer = $contenu.Count
+    $C.LignePropre.Visibility = 'Visible'
+    $C.ChkPropre.Visibility = 'Visible'
+    $C.TxtPropre.Text = 'Installation propre (recommandé)'
+    $nbMods = @($contenu | Where-Object { $_ -like 'mods\*' }).Count
+    $nbEnb = @($contenu | Where-Object { $_ -like '@gta\*' }).Count
+    $detail = if ($suivis) { 'vos anciens mods, ReShade et ENB' }
+              else { '{0} mod{1}, le ReShade et {2} fichier{3} ENB déjà présents' -f $nbMods, $(if ($nbMods -gt 1) { 's' } else { '' }), $nbEnb, $(if ($nbEnb -gt 1) { 's' } else { '' }) }
+    $C.TxtPropreSous.Text = "Met de côté $detail avant d'installer, pour éviter les mélanges. Rien n'est supprimé."
+}
+
+function Set-Hero([string]$Chemin) {
+    # Affiche le visuel en entier (quel que soit son format) sur un fond flou du même visuel
+    $C = $Script:C
+    $net = New-ImageBrush $Chemin 900
+    if (-not $net) { return $false }
+    $net.Stretch = 'Uniform'
+    $fond = New-ImageBrush $Chemin 300
+    $C.HeroFond.Background = $fond
+    $C.HeroCouverture.Background = $net
+    $src = $net.ImageSource
+    $ratio = if ($src.PixelHeight -gt 0) { $src.PixelWidth / $src.PixelHeight } else { 1 }
+    $h = 220
+    $l = [Math]::Min($h * $ratio, [Math]::Max(220, $C.HeroGrille.ActualWidth - 40))
+    if ($l -lt $h * $ratio) { $h = $l / $ratio }
+    $C.HeroCouverture.Width = $l
+    $C.HeroCouverture.Height = $h
+    return $true
+}
+
+function Show-Pack([int]$Index) {
+    $C = $Script:C
+    if ($Index -lt 0) { return }
+    $Script:IndexPack = $Index
+    $p = $Script:Packs[$Index]
+    $C.TxtNomPack.Text = [string]$p.nom
+    $morceaux = @()
+    if ($p.version) { $morceaux += "Version $($p.version)" }
+    $morceaux += 'Pack graphique FiveM'
+    if ($p.taille) { $morceaux += "$($p.taille) à télécharger" }
+    $C.TxtVersion.Text = $morceaux -join '  ·  '
+    $C.TxtDesc.Text = [string]$p.description
+    $chemin = $null
+    if ($p.image) { $chemin = Get-ImageApercu ([string]$p.image) }
+    if (-not (Set-Hero $chemin)) { $null = Set-Hero $Script:FichierLogo }
+    Update-Installe
+}
+
+# ---- Page import
+
+function Select-FichierMaj([string]$Chemin) {
+    $C = $Script:C
+    $ext = [IO.Path]::GetExtension($Chemin).ToLower()
+    if ($ext -notin '.zip', '.rar', '.7z') {
+        $null = Show-Alerte 'Format non pris en charge' 'Choisissez un fichier .zip (ou .rar / .7z si 7-Zip est installé).'
+        return
+    }
+    $Script:FichierMaj = $Chemin
+    $taille = Format-Taille (Get-Item -LiteralPath $Chemin).Length
+    $C.TxtDepot.Text = [IO.Path]::GetFileName($Chemin)
+    $C.BtnChoisirFichier.Content = 'Changer de fichier…'
+    $C.BtnInstallerMaj.IsEnabled = $true
+
+    $Script:InfosQuantV = $null
+    try { $Script:InfosQuantV = Get-InfosQuantV $Chemin } catch { }
+    if ($Script:InfosQuantV) {
+        $C.TxtDepotSous.Text = "$taille  ·  QuantV FiveM détecté"
+        $C.ZoneDepot.Height = 170
+        Initialize-OptionsQuantV $Script:InfosQuantV
+        $C.ZoneQuantV.Visibility = 'Visible'
+        $C.BtnInstallerMaj.Content = 'Installer QuantV'
+        $C.TxtNoteImport.Text = 'Procédure officielle QuantV : l''ancien ReShade (d3d11.dll, dxgi.dll) est mis de côté, puis Part1 et Part2 sont installés avec vos options. Annulable depuis Sauvegardes.'
+    } else {
+        $C.TxtDepotSous.Text = "$taille  ·  prêt à installer"
+        $C.ZoneQuantV.Visibility = 'Collapsed'
+        $C.BtnInstallerMaj.Content = 'Installer'
+        $C.TxtNoteImport.Text = 'La mise à jour s''installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l''annuler à tout moment depuis Sauvegardes.'
+    }
+}
+
+function New-Interrupteur([bool]$Coche) {
+    $cb = New-Object Windows.Controls.CheckBox
+    $cb.Style = $Script:Fenetre.FindResource('Interrupteur')
+    $cb.IsChecked = $Coche
+    return $cb
+}
+
+function New-Segments([string]$Groupe, $Choix, [int]$Defaut) {
+    # Contrôle segmenté iOS ; $Choix = liste de @(libellé, valeur). Renvoie @{ Piste ; Radios }
+    $piste = New-Object Windows.Controls.Border
+    $piste.CornerRadius = 8; $piste.Padding = 2
+    $piste.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+    $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $piste.Child = $sp
+    $radios = @(); $k = 0
+    foreach ($c in $Choix) {
+        $rb = New-Object Windows.Controls.RadioButton
+        $rb.Style = $Script:Fenetre.FindResource('Segment')
+        $rb.GroupName = $Groupe; $rb.Content = $c[0]; $rb.Tag = $c[1]
+        $rb.IsChecked = ($k -eq $Defaut)
+        $null = $sp.Children.Add($rb); $radios += $rb; $k++
+    }
+    return @{ Piste = $piste; Radios = $radios }
+}
+
+function Initialize-OptionsQuantV($Infos) {
+    $C = $Script:C
+    $liste = $C.ListeOptionsQuantV
+    $liste.Children.Clear()
+    $Script:CtlQuantV = @{ Variante = $null; Options = @(); Preset = $null; Cache = $null }
+    $premier = $true
+
+    if ($Infos.Variantes.Count -gt 1) {
+        # Variante par défaut en premier (présélectionnée)
+        $choix = @()
+        foreach ($v in ($Infos.Variantes | Sort-Object { -not $_.Defaut })) {
+            $choix += , @($(if ($v.Ancienne) { 'Ancienne (GTX 1000)' } elseif ($v.Defaut) { 'Récente (par défaut)' } else { $v.Dossier }), $v.Dossier)
+        }
+        # Détection de la carte graphique pour présélectionner la bonne version de Part2
+        if (-not $Script:CarteGPU) { $Script:CarteGPU = Get-CarteGraphique }
+        $indexDefaut = 0
+        $sous = 'Choix du ReShade (Part2). Dans le doute : Récente.'
+        if ($Script:CarteGPU) {
+            $ancienne = Test-CarteAncienne $Script:CarteGPU
+            if ($ancienne) {
+                for ($k = 0; $k -lt $choix.Count; $k++) {
+                    if (@($Infos.Variantes | Where-Object { $_.Dossier -eq $choix[$k][1] -and $_.Ancienne }).Count -gt 0) { $indexDefaut = $k }
+                }
+            }
+            $nomCourt = $Script:CarteGPU -replace '^(NVIDIA|AMD|Intel\(R\))\s+', ''
+            $sous = "Détectée : $nomCourt  →  $(if ($ancienne) { 'Ancienne' } else { 'Récente' })"
+        }
+        $seg = New-Segments 'qv_variante' $choix $indexDefaut
+        $Script:CtlQuantV.Variante = $seg.Radios
+        $null = $liste.Children.Add((New-Ligne 'Carte graphique' $sous $seg.Piste))
+        $premier = $false
+    }
+    foreach ($o in $Infos.Options) {
+        if (-not $premier) { $null = $liste.Children.Add((New-Separateur)) }
+        $premier = $false
+        $cb = New-Interrupteur $false
+        $cb.Tag = $o.Dossier
+        $Script:CtlQuantV.Options += $cb
+        $null = $liste.Children.Add((New-Ligne $o.Nom $o.Desc $cb))
+    }
+    if ($Infos.Presets.Count -gt 0) {
+        if (-not $premier) { $null = $liste.Children.Add((New-Separateur)) }
+        $premier = $false
+        $choix = @(, @('QuantV', ''))
+        foreach ($p in $Infos.Presets) { $choix += , @($p.Nom, $p.Dossier) }
+        $seg = New-Segments 'qv_preset' $choix 0
+        $Script:CtlQuantV.Preset = $seg.Radios
+        $null = $liste.Children.Add((New-Ligne 'Rendu visuel' 'Preset ReShade, à choisir aussi dans le menu ReShade en jeu' $seg.Piste))
+    }
+    if (-not $premier) { $null = $liste.Children.Add((New-Separateur)) }
+    $cb = New-Interrupteur $true
+    $Script:CtlQuantV.Cache = $cb
+    $null = $liste.Children.Add((New-Ligne 'Vider le cache après' 'Recommandé par QuantV après chaque mise à jour' $cb))
+}
+
+function Get-ChoixQuantV {
+    $c = $Script:CtlQuantV
+    $variante = $null
+    if ($c.Variante) { $variante = [string](@($c.Variante | Where-Object { $_.IsChecked })[0].Tag) }
+    elseif ($Script:InfosQuantV.Variantes.Count -eq 1) { $variante = $Script:InfosQuantV.Variantes[0].Dossier }
+    $preset = $null
+    if ($c.Preset) { $t = [string](@($c.Preset | Where-Object { $_.IsChecked })[0].Tag); if ($t) { $preset = $t } }
+    return @{
+        Variante = $variante
+        Options  = @($c.Options | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })
+        Preset   = $preset
+        Cache    = [bool]$c.Cache.IsChecked
+    }
+}
+
+function Reset-PageImport {
+    $C = $Script:C
+    $Script:FichierMaj = $null
+    $Script:InfosQuantV = $null
+    if ($Script:EstAdmin) {
+        # Windows bloque le glisser-déposer vers une application lancée en administrateur
+        $C.TxtDepot.Text = 'Choisissez le .zip de la mise à jour QuantV'
+        $C.TxtDepotSous.Text = 'Fichier .zip  ·  glisser-déposer indisponible en mode administrateur'
+    } else {
+        $C.TxtDepot.Text = 'Déposez le .zip de la mise à jour QuantV ici'
+        $C.TxtDepotSous.Text = 'Le fichier « QuantV FiveM » reçu sur Patreon, ou tout autre pack en .zip'
+    }
+    $C.ZoneDepot.Height = 250
+    $C.ZoneQuantV.Visibility = 'Collapsed'
+    $C.BtnChoisirFichier.Content = 'Choisir un fichier…'
+    $C.BtnInstallerMaj.Content = 'Installer'
+    $C.BtnInstallerMaj.IsEnabled = $false
+}
+
+# ---- Page paramètres
+
+function Update-PageReglages {
+    $C = $Script:C
+    $actuels = $null
+    try { $actuels = Get-ReglagesActuels } catch { }
+    if (-not $actuels) {
+        $C.TxtReglagesSous.Text = 'Fichier de paramètres FiveM introuvable. Lancez FiveM une fois, puis revenez ici.'
+        $C.BtnAppliquer.IsEnabled = $false
+    } else {
+        $C.TxtReglagesSous.Text = 'Une sauvegarde est faite avant chaque modification.'
+        $C.BtnAppliquer.IsEnabled = $true
+        foreach ($def in $Script:DefReglages) {
+            foreach ($rb in $Script:Radios[$def.Cle]) {
+                $rb.IsChecked = ($actuels.ContainsKey($def.Cle) -and (Test-ValeurEgale $actuels[$def.Cle] ([string]$rb.Tag)))
+            }
+        }
+        # Préréglage correspondant, s'il y en a un
+        foreach ($rb in $Script:RadiosPresets) {
+            $pre = $Script:Prereglages[[string]$rb.Tag]
+            $ok = $true
+            foreach ($k in $pre.Keys) { if (-not ($actuels.ContainsKey($k) -and (Test-ValeurEgale $actuels[$k] $pre[$k]))) { $ok = $false; break } }
+            $rb.IsChecked = $ok
+        }
+    }
+    $n = @(Get-SauvegardesReglages).Count
+    $C.TxtSauvReglages.Text = if ($n -eq 0) { 'Aucune sauvegarde' } elseif ($n -eq 1) { '1 sauvegarde' } else { "$n sauvegardes" }
+    $C.BtnAnnulerReglages.IsEnabled = $n -gt 0
+}
+
+function Get-ReglagesChoisis {
+    $v = @{}
+    foreach ($def in $Script:DefReglages) {
+        foreach ($rb in $Script:Radios[$def.Cle]) { if ($rb.IsChecked) { $v[$def.Cle] = [string]$rb.Tag } }
+    }
+    return $v
+}
+
+function Initialize-PageReglages {
+    $C = $Script:C
+    $Script:Radios = @{}
+    $Script:RadiosPresets = @()
+    $styleSeg = $Script:Fenetre.FindResource('Segment')
+    $styleAcc = $Script:Fenetre.FindResource('SegmentAccent')
+
+    foreach ($nom in $Script:Prereglages.Keys) {
+        $rb = New-Object Windows.Controls.RadioButton
+        $rb.Style = $styleAcc
+        $rb.GroupName = 'prereglage'
+        $rb.Content = $nom
+        $rb.Tag = $nom
+        $rb.Add_Click({
+            param($s, $e)
+            $pre = $Script:Prereglages[[string]$s.Tag]
+            foreach ($k in $pre.Keys) {
+                foreach ($r in $Script:Radios[$k]) { $r.IsChecked = (Test-ValeurEgale ([string]$r.Tag) $pre[$k]) }
+            }
+        })
+        $null = $C.Presets.Children.Add($rb)
+        $Script:RadiosPresets += $rb
+    }
+
+    $premier = $true
+    foreach ($def in $Script:DefReglages) {
+        if (-not $premier) { $null = $C.ListeReglages.Children.Add((New-Separateur)) }
+        $premier = $false
+        $piste = New-Object Windows.Controls.Border
+        $piste.CornerRadius = 8
+        $piste.Padding = 2
+        $piste.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+        $sp = New-Object Windows.Controls.StackPanel
+        $sp.Orientation = 'Horizontal'
+        $piste.Child = $sp
+        $liste = @()
+        foreach ($o in $def.Options) {
+            $rb = New-Object Windows.Controls.RadioButton
+            $rb.Style = $styleSeg
+            $rb.GroupName = 'r_' + $def.Cle
+            $rb.Content = $o[0]
+            $rb.Tag = $o[1]
+            $rb.Add_Click({ foreach ($p in $Script:RadiosPresets) { $p.IsChecked = $false } })
+            $null = $sp.Children.Add($rb)
+            $liste += $rb
+        }
+        $Script:Radios[$def.Cle] = $liste
+        $null = $C.ListeReglages.Children.Add((New-Ligne $def.Nom $null $piste))
+    }
+}
+
+# ---- Page cache
+
+function Update-PageCache {
+    $C = $Script:C
+    $C.ListeCache.Children.Clear()
+    if (-not $Script:CheminFiveM) {
+        $C.TxtCacheTotal.Text = 'Dossier FiveM introuvable.'
+        $C.BtnViderCache.IsEnabled = $false
+        return
+    }
+    $C.TxtCacheTotal.Text = 'Calcul de la taille…'
+    Invoke-Rafraichir
+    $total = 0L; $premier = $true
+    foreach ($dc in $Script:DossiersCache) {   # attention : $c et $C sont la même variable en PowerShell
+        $t = Get-TailleDossier ([IO.Path]::Combine($Script:CheminFiveM, 'data', $dc.Nom))
+        $total += $t
+        if (-not $premier) { $null = $C.ListeCache.Children.Add((New-Separateur)) }
+        $premier = $false
+        $null = $C.ListeCache.Children.Add((New-Ligne $dc.Libelle "$($dc.Desc)  ·  data\$($dc.Nom)" (New-Texte (Format-Taille $t) 13 'SemiBold' '#98989F')))
+    }
+    $C.TxtCacheTotal.Text = "Total : $(Format-Taille $total) à libérer"
+    $C.BtnViderCache.IsEnabled = $total -gt 0
+}
+
+# ---- Page sauvegardes
+
+function Update-PageSauvegardes {
+    $C = $Script:C
+    $C.ListeCouches.Children.Clear()
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    if ($couches.Count -eq 0) {
+        $null = $C.ListeCouches.Children.Add((New-Ligne 'Graphismes d''origine' 'Aucune installation à annuler.' $null))
+    } else {
+        for ($i = $couches.Count - 1; $i -ge 0; $i--) {
+            $e = $couches[$i].Etat
+            $type = switch ($e.type) { 'maj' { 'Mise à jour' } 'nettoyage' { 'Mis de côté (installation propre)' } default { 'Pack' } }
+            $nb = @($e.ajoutes | Where-Object { $_ }).Count + @($e.remplaces | Where-Object { $_ }).Count
+            $titre = if ($e.version) { "$($e.nom) $($e.version)" } else { [string]$e.nom }
+            $badge = $null
+            if ($i -eq $couches.Count - 1) { $badge = New-Texte 'Dernière' 12 'SemiBold' '#98989F' }
+            if ($i -ne $couches.Count - 1) { $null = $C.ListeCouches.Children.Add((New-Separateur)) }
+            $null = $C.ListeCouches.Children.Add((New-Ligne $titre "$type  ·  le $($e.date)  ·  $nb fichiers" $badge))
+        }
+    }
+    $C.BtnAnnulerDerniere.IsEnabled = $couches.Count -gt 0
+    $C.BtnToutRestaurer.IsEnabled = $couches.Count -gt 0
+
+    $s = @(Get-SauvegardesReglages)
+    if ($s.Count -eq 0) {
+        $C.TxtSauvRegl2.Text = 'Aucune sauvegarde'
+        $C.TxtSauvRegl2Sous.Text = 'Elles sont créées quand vous modifiez les paramètres.'
+    } else {
+        $C.TxtSauvRegl2.Text = if ($s.Count -eq 1) { '1 sauvegarde' } else { "$($s.Count) sauvegardes" }
+        $C.TxtSauvRegl2Sous.Text = 'La plus récente : ' + $s[0].LastWriteTime.ToString('dd/MM/yyyy HH:mm')
+    }
+    $C.BtnRestaurerReglages.IsEnabled = $s.Count -gt 0
+}
+
+# ---- Opérations
+
+function Restart-EnAdmin {
+    # Relance l'application avec élévation (fenêtre UAC de Windows), puis ferme celle-ci
+    try {
+        $exe = $env:PACKGFX_EXE
+        if ($exe -and (Test-Path -LiteralPath $exe)) {
+            Start-Process -FilePath $exe -Verb RunAs
+        } else {
+            Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+        }
+        $Script:Occupe = $false
+        $Script:Fenetre.Close()
+    } catch {
+        $null = Show-Alerte 'Relance annulée' 'Sans le mode administrateur, les packs qui modifient le dossier de GTA V ne peuvent pas être installés.'
+    }
+}
+
+function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
+    $C = $Script:C
+    $Script:Occupe = $true
+    $C.Cote.IsHitTestVisible = $false
+    $C.Pages.IsHitTestVisible = $false
+    $ancien = $null
+    if ($Bouton) { $ancien = $Bouton.Content; $Bouton.Content = $Libelle }
+    $C.Barre.Value = 0
+    $C.TxtStatut.Text = 'Préparation…'
+    $C.ZoneProgression.Visibility = 'Visible'
+    try {
+        & $Action
+    } catch {
+        $msg = $_.Exception.Message
+        if ($msg -eq 'ADMIN_REQUIS') {
+            Write-Journal 'Droits administrateur nécessaires pour modifier le dossier de GTA V.'
+            $C.TxtStatut.Text = 'Autorisation nécessaire.'
+            if (Show-Alerte 'Autorisation nécessaire' 'Ce pack modifie le dossier de GTA V, protégé par Windows. L''application doit être relancée en mode administrateur. Rien n''a été modifié.' $true 'Relancer') {
+                Restart-EnAdmin
+            }
+        } else {
+            Write-Journal "ERREUR : $msg"
+            $C.TxtStatut.Text = 'Échec. Ouvrez « Afficher les détails » pour plus d''infos.'
+            $null = Show-Alerte 'Une erreur est survenue' $msg
+        }
+    } finally {
+        $Script:Occupe = $false
+        if ($Bouton) { $Bouton.Content = $ancien }
+        $C.Cote.IsHitTestVisible = $true
+        $C.Pages.IsHitTestVisible = $true
+        Update-Installe
+        foreach ($p in 'PageReglages', 'PageCache', 'PageSauvegardes') {
+            if ($C[$p].Visibility -eq 'Visible') { Show-Page $p }
+        }
+    }
+}
+
+# ---- Mise à jour de l'application (GitHub Releases)
+
+function Invoke-VerifMiseAJour {
+    $maj = Get-MiseAJourDisponible $Script:Depot $Script:VersionApp
+    if (-not $maj) { return }
+    $notes = (($maj.Notes -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 4) -join "`n"
+    $msg = "La version $($maj.Version) est disponible (vous avez la $($Script:VersionApp)). L'application se met à jour puis se relance toute seule."
+    if ($notes) { $msg += "`n`n$notes" }
+    if (-not (Show-Alerte 'Mise à jour disponible' $msg $true 'Mettre à jour')) { return }
+
+    $Script:SetupMaj = Join-Path $env:TEMP "7734-Setup-$($maj.Version).exe"
+    $Script:MajPrete = $false
+    $Script:InfoMaj = $maj
+    Invoke-Operation $null '' {
+        Write-Journal "Téléchargement de la version $($Script:InfoMaj.Version)…"
+        Receive-Fichier $Script:InfoMaj.Url $Script:SetupMaj 'Téléchargement de la mise à jour'
+        $Script:MajPrete = $true
+    }
+    if ($Script:MajPrete) {
+        # Le setup attend la fermeture de 7734, installe en silence et relance l'application
+        Start-Process -FilePath $Script:SetupMaj -ArgumentList '/silent'
+        $Script:Occupe = $false
+        $Script:Fenetre.Close()
+    }
+}
+
+# ---- Tutoriel (premier lancement)
+
+$Script:EtapesTuto = @(
+    @{ Cible = $null; Logo = $true; Titre = 'Bienvenue sur 7734'
+       Texte = 'Installez nos packs graphiques FiveM en un clic, sans toucher à un seul fichier. Ce petit tour vous montre l''essentiel en moins d''une minute.' },
+    @{ Cible = 'packs'; Titre = 'Choisissez un pack'
+       Texte = 'Cliquez sur un pack pour voir son aperçu, sa taille et ce qu''il contient.' },
+    @{ Cible = 'installer'; Titre = 'Installez-le en un clic'
+       Texte = 'L''application télécharge le pack et place chaque fichier au bon endroit (FiveM et GTA V). Fermez FiveM avant. Si Windows demande l''autorisation administrateur, acceptez : c''est pour le dossier de GTA V.' },
+    @{ Cible = 'propre'; Titre = 'Installation propre'
+       Texte = 'Laissez-la activée : vos anciens mods, ReShade et ENB sont mis de côté (jamais supprimés) pour éviter les mélanges entre packs.' },
+    @{ Cible = 'outil0'; Titre = 'QuantV update'
+       Texte = 'Nouvelle version de QuantV ? Glissez le .zip ici : l''application suit la procédure officielle (Part1, Part2, options) et met l''ancien ReShade de côté.' },
+    @{ Cible = 'outil12'; Titre = 'Réglages et cache'
+       Texte = 'Réglez vos graphismes avec des préréglages (Performance à Ultra), et videz le cache si vous voyez des bugs de textures.' },
+    @{ Cible = 'outil3'; Titre = 'Un souci ? Revenez en arrière'
+       Texte = 'Chaque installation et chaque réglage est sauvegardé. Ici, annulez la dernière modification ou revenez à votre installation d''avant.' },
+    @{ Cible = $null; Logo = $true; Titre = 'C''est parti !'
+       Texte = 'Choisissez votre pack et cliquez sur Installer. Vous pourrez revoir ce tutoriel à tout moment avec le bouton « ? » en haut à gauche.' }
+)
+
+function Get-ElementsCible([string]$Cible) {
+    $C = $Script:C
+    $outil = { param($i) $C.ListeOutils.ItemContainerGenerator.ContainerFromIndex($i) }
+    switch ($Cible) {
+        'packs'     { return @($C.ListePacks) }
+        'installer' { return @($C.BtnInstaller) }
+        'propre'    { return @($C.LignePropre) }
+        'outil0'    { return @(& $outil 0) }
+        'outil12'   { return @((& $outil 1), (& $outil 2)) }
+        'outil3'    { return @(& $outil 3) }
+    }
+    return @()
+}
+
+function Start-Tuto {
+    $C = $Script:C
+    # Les étapes sur la page d'un pack ont besoin qu'un pack soit affiché
+    if ($Script:Packs.Count -gt 0 -and $C.PagePack.Visibility -ne 'Visible') { $C.ListePacks.SelectedIndex = 0 }
+    if ($Script:Packs.Count -gt 0 -and $C.ListePacks.SelectedIndex -lt 0) { $C.ListePacks.SelectedIndex = 0 }
+    $Script:Fenetre.UpdateLayout()
+    $Script:EtapesActives = @($Script:EtapesTuto | Where-Object {
+        -not (($_.Cible -eq 'propre' -and $C.LignePropre.Visibility -ne 'Visible') -or
+              ($_.Cible -in 'packs', 'installer' -and $Script:Packs.Count -eq 0))
+    })
+    $Script:EtapeTuto = 0
+    $C.Tuto.Visibility = 'Visible'
+    Show-EtapeTuto 0
+}
+
+function Stop-Tuto {
+    $Script:C.Tuto.Visibility = 'Collapsed'
+    try { Set-Parametre 'tuto_vu' $true } catch { }
+}
+
+function Show-EtapeTuto([int]$Index) {
+    $C = $Script:C
+    $etapes = $Script:EtapesActives
+    $n = $etapes.Count
+    $e = $etapes[$Index]
+    $Script:EtapeTuto = $Index
+
+    $C.TutoLogo.Visibility = if ($e.Logo) { 'Visible' } else { 'Collapsed' }
+    $C.TutoEtape.Visibility = if ($e.Logo) { 'Collapsed' } else { 'Visible' }
+    $C.TutoEtape.Text = 'ÉTAPE {0} SUR {1}' -f $Index, ($n - 2)
+    $C.TutoTitre.Text = $e.Titre
+    $C.TutoTexte.Text = $e.Texte
+    if ($e.Cible -eq 'propre' -and $C.ChkPropre.Visibility -ne 'Visible') {
+        $C.TutoTexte.Text = 'C''est déjà fait : vos anciens mods, ReShade et ENB sont mis de côté (jamais supprimés). Vous changez de pack sans mélange, et « Tout restaurer » les remet en place.'
+    }
+    $C.TutoPrecedent.Visibility = if ($Index -gt 0) { 'Visible' } else { 'Collapsed' }
+    $C.TutoPasser.Visibility = if ($Index -lt $n - 1) { 'Visible' } else { 'Collapsed' }
+    $C.TutoSuivant.Content = if ($Index -eq 0) { 'Commencer le tour' } elseif ($Index -eq $n - 1) { 'Terminer' } else { 'Suivant' }
+
+    # Points de progression
+    $C.TutoPoints.Children.Clear()
+    for ($j = 0; $j -lt $n; $j++) {
+        $pt = New-Object Windows.Shapes.Ellipse
+        $pt.Width = 6; $pt.Height = 6; $pt.Margin = New-Object Windows.Thickness(0, 0, 5, 0)
+        $pt.Fill = if ($j -eq $Index) { $Script:BrosseAccent } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#48484A')) }
+        $null = $C.TutoPoints.Children.Add($pt)
+    }
+
+    $racine = $C.Racine
+    $racine.UpdateLayout()
+    $w = $racine.ActualWidth; $h = $racine.ActualHeight
+    $exterieur = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $w, $h)), 13, 13)
+    $C.TutoCarte.UpdateLayout()
+    $cw = $C.TutoCarte.ActualWidth; $ch = $C.TutoCarte.ActualHeight
+
+    $elements = @(Get-ElementsCible $e.Cible | Where-Object { $_ -and $_.IsVisible })
+    if ($elements.Count -gt 0) {
+        # Zone à mettre en lumière (union des éléments ciblés)
+        $x1 = [double]::MaxValue; $y1 = [double]::MaxValue; $x2 = 0.0; $y2 = 0.0
+        foreach ($el in $elements) {
+            $p = $el.TransformToAncestor($racine).Transform((New-Object Windows.Point(0, 0)))
+            $x1 = [Math]::Min($x1, $p.X); $y1 = [Math]::Min($y1, $p.Y)
+            $x2 = [Math]::Max($x2, $p.X + $el.ActualWidth); $y2 = [Math]::Max($y2, $p.Y + $el.ActualHeight)
+        }
+        $m = 6
+        $zone = New-Object Windows.Rect(($x1 - $m), ($y1 - $m), ($x2 - $x1 + 2 * $m), ($y2 - $y1 + 2 * $m))
+        $trou = New-Object Windows.Media.RectangleGeometry($zone, 10, 10)
+        $C.TutoMasque.Data = New-Object Windows.Media.CombinedGeometry([Windows.Media.GeometryCombineMode]::Exclude, $exterieur, $trou)
+        $C.TutoHalo.Margin = New-Object Windows.Thickness($zone.X, $zone.Y, 0, 0)
+        $C.TutoHalo.Width = $zone.Width; $C.TutoHalo.Height = $zone.Height
+        $C.TutoHalo.Visibility = 'Visible'
+
+        # Carte : à droite pour la barre latérale, sinon au-dessus ou en dessous
+        if ($zone.X -lt 270 -and ($zone.Right + 18 + $cw) -le ($w - 16)) {
+            $gauche = $zone.Right + 18
+            $haut = [Math]::Max(16, [Math]::Min($zone.Y + $zone.Height / 2 - $ch / 2, $h - $ch - 16))
+        } else {
+            $gauche = [Math]::Max(286, [Math]::Min($zone.Right - $cw, $w - $cw - 16))
+            $haut = if ($zone.Bottom + 14 + $ch -le $h - 16) { $zone.Bottom + 14 } else { [Math]::Max(16, $zone.Y - $ch - 14) }
+        }
+    } else {
+        $C.TutoMasque.Data = $exterieur
+        $C.TutoHalo.Visibility = 'Collapsed'
+        $gauche = ($w - $cw) / 2; $haut = ($h - $ch) / 2
+    }
+    $C.TutoCarte.Margin = New-Object Windows.Thickness($gauche, $haut, 0, 0)
+}
+
+function Start-Interface {
+    $config = Get-Config
+    $Script:Packs = @($config.packs)
+    $Script:Depot = [string]$config.depot_github
+    $Script:IndexPack = -1
+    $titre = if ($config.nom_installateur) { [string]$config.nom_installateur } else { 'Packs graphiques' }
+    $sousTitre = if ($config.sous_titre) { [string]$config.sous_titre } else { 'Packs graphiques FiveM' }
+    $accent = '#FF375F'
+    if ($config.couleur -and $config.couleur -match '^#[0-9A-Fa-f]{6}$') { $accent = $config.couleur }
+
+    $xaml = $Script:Xaml.Replace('__ACCENT__', $accent).Replace('__TITRE__', [Security.SecurityElement]::Escape($titre))
+    $win = [Windows.Markup.XamlReader]::Parse($xaml)
+    $Script:Fenetre = $win
+
+    $Script:C = @{}
+    $noms = 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+            'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
+            'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
+            'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
+            'ZoneDepot', 'CadreDepot', 'TxtDepot', 'TxtDepotSous', 'BtnChoisirFichier', 'BtnInstallerMaj',
+            'TxtReglagesSous', 'BtnAppliquer', 'Presets', 'ListeReglages', 'BtnAnnulerReglages', 'TxtSauvReglages',
+            'BtnViderCache', 'ListeCache', 'TxtCacheTotal',
+            'ListeCouches', 'BtnAnnulerDerniere', 'BtnToutRestaurer', 'TxtSauvRegl2', 'TxtSauvRegl2Sous', 'BtnRestaurerReglages',
+            'ZoneProgression', 'Barre', 'TxtStatut', 'BtnDetails', 'ZoneLog', 'TxtLog',
+            'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
+            'ZoneQuantV', 'ListeOptionsQuantV', 'TxtNoteImport',
+            'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
+            'TutoTexte', 'TutoPoints', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
+    foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
+    $C = $Script:C
+    $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut }
+    $Script:BrosseAccent = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($accent))
+    $Script:BrosseCadre = $C.CadreDepot.Stroke
+
+    # Logo et icône
+    # Bannière : coins arrondis (le fond flou déborde volontairement, on le découpe)
+    $C.HeroGrille.Add_SizeChanged({
+        $g = $Script:C.HeroGrille
+        $g.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $g.ActualWidth, $g.ActualHeight)), 16, 16)
+    })
+    $petit = New-ImageBrush $Script:FichierLogo 160
+    if ($petit) { $C.LogoPetit.Background = $petit; $C.LogoAlerte.Background = $petit; $C.TutoLogo.Background = $petit }
+    if (Test-Path -LiteralPath $Script:FichierLogo) {
+        # Chargé en mémoire (OnLoad) pour ne pas verrouiller logo.png
+        try {
+            $ico = New-Object Windows.Media.Imaging.BitmapImage
+            $ico.BeginInit(); $ico.CacheOption = 'OnLoad'; $ico.DecodePixelWidth = 64
+            $ico.UriSource = New-Object Uri($Script:FichierLogo); $ico.EndInit(); $ico.Freeze()
+            $win.Icon = $ico
+        } catch { }
+    }
+    $C.TxtTitre.Text = $titre
+    $Script:VersionApp = $null
+    $fv = Join-Path $PSScriptRoot 'version.txt'
+    if (Test-Path -LiteralPath $fv) { $Script:VersionApp = (Get-Content -LiteralPath $fv -Raw).Trim() }
+    $C.TxtSousTitre.Text = if ($Script:VersionApp) { "$sousTitre  ·  v$($Script:VersionApp)" } else { $sousTitre }
+
+    # Listes de la barre latérale
+    $C.ListePacks.ItemsSource = @(foreach ($p in $Script:Packs) {
+        $morceaux = @()
+        if ($p.version) { $morceaux += "Version $($p.version)" }
+        if ($p.taille) { $morceaux += [string]$p.taille }
+        [pscustomobject]@{ Nom = [string]$p.nom; Sous = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' } }
+    })
+    $Script:Outils = @(
+        [pscustomobject]@{ Nom = 'QuantV update'; Icone = [string][char]0xE898; Page = 'PageImport' },
+        [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages' },
+        [pscustomobject]@{ Nom = 'Nettoyage du cache';      Icone = [string][char]0xE74D; Page = 'PageCache' },
+        [pscustomobject]@{ Nom = 'Sauvegardes';             Icone = [string][char]0xE81C; Page = 'PageSauvegardes' }
+    )
+    $C.ListeOutils.ItemsSource = $Script:Outils
+
+    $Script:CheminFiveM = Find-CheminFiveM
+    $Script:EstAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Initialize-PageReglages
+    Reset-PageImport
+
+    # ---- Événements : fenêtre
+    $win.Add_MouseLeftButtonDown({ try { $Script:Fenetre.DragMove() } catch { } })
+    $C.BtnFermer.Add_Click({ if (-not $Script:Occupe) { $Script:Fenetre.Close() } })
+    $C.BtnReduire.Add_Click({ $Script:Fenetre.WindowState = 'Minimized' })
+    $win.Add_Closing({ param($s, $e) if ($Script:Occupe) { $e.Cancel = $true } })
+
+    $C.AlerteOui.Add_Click({ $Script:ReponseAlerte = $true;  if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
+    $C.AlerteNon.Add_Click({ $Script:ReponseAlerte = $false; if ($Script:CadreAlerte) { $Script:CadreAlerte.Continue = $false } })
+
+    $C.BtnDetails.Add_Click({
+        $z = $Script:C.ZoneLog
+        if ($z.Visibility -eq 'Visible') { $z.Visibility = 'Collapsed'; $Script:C.BtnDetails.Content = 'Afficher les détails' }
+        else { $z.Visibility = 'Visible'; $Script:C.BtnDetails.Content = 'Masquer les détails' }
+    })
+
+    # ---- Navigation
+    $C.ListePacks.Add_SelectionChanged({
+        $i = $Script:C.ListePacks.SelectedIndex
+        if ($i -lt 0) { return }
+        $Script:C.ListeOutils.SelectedIndex = -1
+        Show-Page 'PagePack'
+        Show-Pack $i
+    })
+    $C.ListeOutils.Add_SelectionChanged({
+        $i = $Script:C.ListeOutils.SelectedIndex
+        if ($i -lt 0) { return }
+        $Script:C.ListePacks.SelectedIndex = -1
+        Show-Page $Script:Outils[$i].Page
+    })
+    $C.BtnVersSauvegardes.Add_Click({ Select-Outil 'PageSauvegardes' })
+
+    # ---- Page pack
+    $C.BtnOuvrir.Add_Click({ if ($Script:CheminFiveM) { Start-Process explorer.exe $Script:CheminFiveM } })
+    $C.BtnParcourir.Add_Click({
+        $dlg = New-Object Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Sélectionnez le dossier FiveM.app (clic droit sur FiveM > Ouvrir l''emplacement du fichier)'
+        if ($Script:CheminFiveM) { $dlg.SelectedPath = $Script:CheminFiveM }
+        if ($dlg.ShowDialog() -eq 'OK') {
+            $p = Resolve-CheminFiveM $dlg.SelectedPath
+            if ($p) { $Script:CheminFiveM = $p; Save-Parametres $p; Update-Installe }
+            else { $null = Show-Alerte 'Dossier invalide' 'Ce dossier ne ressemble pas à FiveM.app (il ne contient pas de dossier « citizen »).' }
+        }
+    })
+    $C.BtnInstaller.Add_Click({
+        $i = $Script:IndexPack
+        if ($i -lt 0) { return }
+        if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app avec « Modifier… ».'; return }
+        $p = $Script:Packs[$i]
+        $propre = ($Script:C.ChkPropre.Visibility -eq 'Visible') -and ($Script:C.LignePropre.Visibility -eq 'Visible') -and [bool]$Script:C.ChkPropre.IsChecked
+        $msg = if ($propre) {
+            'Installation propre : vos anciens mods, ReShade et ENB seront mis de côté (pas supprimés), puis le pack sera installé. Tout reste restaurable depuis Sauvegardes.'
+        } else {
+            'Le pack installé par l''application sera remplacé. Vos autres fichiers restent en place et tout reste restaurable depuis Sauvegardes.'
+        }
+        if (-not (Show-Alerte "Installer « $($p.nom) » ?" $msg $true 'Installer')) { return }
+        Invoke-Operation $Script:C.BtnInstaller 'Installation…' {
+            Install-Pack $p $Script:CheminFiveM $propre
+            Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
+            $null = Show-Alerte "C'est prêt" "« $($p.nom) » est installé. Lancez FiveM pour en profiter. En cas de souci, passez par Sauvegardes."
+        }
+    })
+
+    # ---- Page import
+    $C.BtnChoisirFichier.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'Choisir le fichier de la mise à jour'
+        $dlg.Filter = 'Archives (*.zip;*.rar;*.7z)|*.zip;*.rar;*.7z'
+        if ($dlg.ShowDialog($Script:Fenetre)) { Select-FichierMaj $dlg.FileName }
+    })
+    $C.ZoneDepot.Add_DragOver({ param($s, $e) $e.Effects = 'Copy'; $e.Handled = $true })
+    $C.ZoneDepot.Add_DragEnter({ $Script:C.CadreDepot.Stroke = $Script:BrosseAccent })
+    $C.ZoneDepot.Add_DragLeave({ $Script:C.CadreDepot.Stroke = $Script:BrosseCadre })
+    $C.ZoneDepot.Add_Drop({
+        param($s, $e)
+        $Script:C.CadreDepot.Stroke = $Script:BrosseCadre
+        $f = $e.Data.GetData([Windows.DataFormats]::FileDrop)
+        if ($f) { Select-FichierMaj ([string]$f[0]) }
+    })
+    $C.BtnInstallerMaj.Add_Click({
+        if (-not $Script:FichierMaj) { return }
+        if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app depuis la page d''un pack.'; return }
+        $nom = [IO.Path]::GetFileName($Script:FichierMaj)
+        $f = $Script:FichierMaj
+        if ($Script:InfosQuantV) {
+            $choix = Get-ChoixQuantV
+            $resume = 'Part1 + Part2'
+            if ($choix.Options.Count -gt 0) { $resume += ' + {0} option{1}' -f $choix.Options.Count, $(if ($choix.Options.Count -gt 1) { 's' } else { '' }) }
+            if ($choix.Preset) { $resume += ' + preset' }
+            if (-not (Show-Alerte "Installer « $nom » ?" "$resume. L'ancien ReShade est mis de côté (pas supprimé) et tout reste annulable depuis Sauvegardes." $true 'Installer')) { return }
+            Invoke-Operation $Script:C.BtnInstallerMaj 'Installation…' {
+                Install-QuantV $f $Script:CheminFiveM $choix
+                Set-Progression 100 'QuantV installé.'
+                Reset-PageImport
+                if (Test-ReShadeAutorise $Script:CheminFiveM) {
+                    $null = Show-Alerte 'QuantV est installé' 'Lancez FiveM pour en profiter. Le menu ReShade s''ouvre avec la touche Début (Home). En cas de souci, annulez depuis Sauvegardes.'
+                } else {
+                    $null = Show-Alerte 'Dernière étape : autoriser ReShade' 'Lancez FiveM et appuyez sur F8 au menu principal. Copiez le code à la fin de l''erreur rouge « Blocked load ». Fermez FiveM et ajoutez dans FiveM.app\CitizenFX.ini, sous [Addons] : ReShade5=ID:VOTRE_CODE acknowledged that ReShade 5.x has a bug that will lead to game crashes'
+                }
+            }
+        } else {
+            if (-not (Show-Alerte "Installer « $nom » ?" 'La mise à jour sera installée par-dessus ce qui est en place. Les fichiers remplacés sont sauvegardés.' $true 'Installer')) { return }
+            Invoke-Operation $Script:C.BtnInstallerMaj 'Installation…' {
+                Install-MiseAJour $f $Script:CheminFiveM
+                Set-Progression 100 'Mise à jour installée.'
+                Reset-PageImport
+                $null = Show-Alerte 'Mise à jour installée' 'Lancez FiveM pour en profiter. En cas de souci, annulez-la depuis Sauvegardes.'
+            }
+        }
+    })
+
+    # ---- Page paramètres
+    $C.BtnAppliquer.Add_Click({
+        $v = Get-ReglagesChoisis
+        if (-not (Show-Alerte 'Appliquer ces paramètres ?' 'Vos paramètres actuels seront sauvegardés avant la modification. Vous pourrez revenir en arrière.' $true 'Appliquer')) { return }
+        Invoke-Operation $Script:C.BtnAppliquer 'Application…' {
+            Save-Reglages $v
+            Set-Progression 100 'Paramètres appliqués.'
+            $null = Show-Alerte 'Paramètres appliqués' 'Ils seront pris en compte au prochain lancement de FiveM.'
+        }
+    })
+    $C.BtnAnnulerReglages.Add_Click({
+        if (-not (Show-Alerte 'Annuler la dernière modification ?' 'Les paramètres graphiques d''avant votre dernière modification seront remis en place.' $true 'Restaurer')) { return }
+        Invoke-Operation $null '' { $null = Restore-Reglages; Set-Progression 100 'Paramètres précédents restaurés.' }
+    })
+
+    # ---- Page cache
+    $C.BtnViderCache.Add_Click({
+        if (-not (Show-Alerte 'Vider le cache de FiveM ?' 'Les fichiers temporaires seront supprimés définitivement. Vos fichiers de jeu, réglages et packs ne sont pas touchés.' $true 'Vider')) { return }
+        Invoke-Operation $Script:C.BtnViderCache 'Nettoyage…' {
+            $libere = Clear-CacheFiveM $Script:CheminFiveM
+            Set-Progression 100 "Cache vidé : $(Format-Taille $libere) libérés."
+            $null = Show-Alerte 'Cache vidé' "$(Format-Taille $libere) libérés. FiveM recréera le cache au prochain lancement."
+        }
+    })
+
+    # ---- Page sauvegardes
+    $C.BtnAnnulerDerniere.Add_Click({
+        $couches = @(Get-Couches $Script:CheminFiveM)
+        if ($couches.Count -eq 0) { return }
+        $nom = $couches[-1].Etat.nom
+        if (-not (Show-Alerte "Annuler « $nom » ?" 'Les fichiers seront remis exactement comme avant cette installation.' $true 'Annuler l''installation')) { return }
+        Invoke-Operation $null '' { Assert-FiveMFerme; $null = Remove-DerniereCouche $Script:CheminFiveM; Set-Progression 100 "« $nom » annulé." }
+    })
+    $C.BtnToutRestaurer.Add_Click({
+        if (-not (Show-Alerte 'Revenir aux graphismes d''origine ?' 'Tous les packs et mises à jour installés par l''application seront retirés, et vos fichiers d''origine remis en place.' $true 'Tout restaurer')) { return }
+        Invoke-Operation $null '' { Assert-FiveMFerme; Remove-ToutesCouches $Script:CheminFiveM; Set-Progression 100 'Graphismes d''origine restaurés.' }
+    })
+    $C.BtnRestaurerReglages.Add_Click({
+        if (-not (Show-Alerte 'Restaurer les paramètres ?' 'Les paramètres graphiques d''avant votre dernière modification seront remis en place.' $true 'Restaurer')) { return }
+        Invoke-Operation $null '' { $null = Restore-Reglages; Set-Progression 100 'Paramètres précédents restaurés.' }
+    })
+
+    # ---- Tutoriel
+    $C.BtnAide.Add_Click({ if (-not $Script:Occupe) { Start-Tuto } })
+    $C.TutoPasser.Add_Click({ Stop-Tuto })
+    $C.TutoPrecedent.Add_Click({ if ($Script:EtapeTuto -gt 0) { Show-EtapeTuto ($Script:EtapeTuto - 1) } })
+    $C.TutoSuivant.Add_Click({
+        if ($Script:EtapeTuto -ge $Script:EtapesActives.Count - 1) { Stop-Tuto } else { Show-EtapeTuto ($Script:EtapeTuto + 1) }
+    })
+    $win.Add_KeyDown({
+        param($s, $e)
+        if ($Script:C.Tuto.Visibility -ne 'Visible') { return }
+        switch ($e.Key) {
+            'Escape' { Stop-Tuto; $e.Handled = $true }
+            'Right'  { $Script:C.TutoSuivant.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Button]::ClickEvent))); $e.Handled = $true }
+            'Return' { $Script:C.TutoSuivant.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Button]::ClickEvent))); $e.Handled = $true }
+            'Left'   { if ($Script:EtapeTuto -gt 0) { Show-EtapeTuto ($Script:EtapeTuto - 1) }; $e.Handled = $true }
+        }
+    })
+
+    # ---- Démarrage
+    if ($Script:Packs.Count -gt 0) { $C.ListePacks.SelectedIndex = 0 } else { Select-Outil 'PageImport' }
+    Update-Installe
+
+    # Une fois la fenêtre dessinée : vérification des mises à jour, puis tutoriel au premier lancement
+    $param = Get-Parametres
+    $Script:TutoAFaire = -not ($param -and $param.tuto_vu)
+    if (-not $Capture) {
+        $win.Add_ContentRendered({
+            try { Invoke-VerifMiseAJour } catch { Write-Journal "Vérification des mises à jour impossible : $($_.Exception.Message)" }
+            if ($Script:TutoAFaire -and $Script:Fenetre.IsVisible) { Start-Tuto }
+        })
+    }
+
+    if ($Capture) {
+        # Mode capture (vérification visuelle) : rend la fenêtre dans un PNG puis quitte
+        if ($CapturePage) { Select-Outil $CapturePage }
+        if ($CapturePack -ge 0) { $C.ListePacks.SelectedIndex = $CapturePack }
+        if ($CaptureFichier) { Select-FichierMaj $CaptureFichier }
+        # Captures publiables : pas de nom d'utilisateur Windows à l'écran
+        $C.TxtChemin.Text = 'C:\Users\…\AppData\Local\FiveM\FiveM.app'
+        if ($CaptureTuto -ge 0) {
+            $win.Add_ContentRendered({
+                Start-Tuto
+                Show-EtapeTuto ([Math]::Min($CaptureTuto, $Script:EtapesActives.Count - 1))
+                $Script:Fenetre.UpdateLayout()
+            })
+        }
+        if ($CaptureAlerte) { $null = Show-Alerte 'Vider le cache de FiveM ?' 'Les fichiers temporaires seront supprimés définitivement. Vos fichiers de jeu, réglages et packs ne sont pas touchés.' $true 'Vider' }
+        $win.Add_ContentRendered({
+            $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$Script:Fenetre.ActualWidth, [int]$Script:Fenetre.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+            $rtb.Render($Script:Fenetre.Content)
+            $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder
+            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+            $fs = [IO.File]::Create($Capture); $enc.Save($fs); $fs.Close()
+            $Script:Fenetre.Close()
+        })
+    }
+
+    [void]$win.ShowDialog()
+}
+
+try {
+    Start-Interface
+} catch {
+    [void][Windows.MessageBox]::Show("Erreur au démarrage : $($_.Exception.Message)", 'Erreur', 'OK', 'Error')
+}

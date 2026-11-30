@@ -1,0 +1,7 @@
+# Fichiers construits (publiés dans les Releases GitHub, pas dans le code)
+sortie/
+source/Version.g.cs
+*.exe
+
+# Captures de travail
+apercu-*.png

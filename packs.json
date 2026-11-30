@@ -1,0 +1,54 @@
+{
+  "nom_installateur": "7734",
+  "sous_titre": "Packs graphiques FiveM",
+  "couleur": "#FF375F",
+  "depot_github": "CR43K3L/7734-packs-fivem",
+  "config_distante": "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/packs.json",
+  "packs": [
+    {
+      "nom": "California",
+      "version": "",
+      "taille": "4,0 Go",
+      "description": "Ambiance Los Angeles : ENB, ReShade et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
+      "lien": "https://drive.google.com/file/d/1AuslWfyLmfL0erF73ngHyJBcCYplgl3f/view?usp=sharing",
+      "image": "images/california.png",
+      "dossier_gta": true
+    },
+    {
+      "nom": "Las Vegas",
+      "version": "",
+      "taille": "1,8 Go",
+      "description": "Ambiance Las Vegas : ENB et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
+      "lien": "https://drive.google.com/file/d/1ZiZhMheFf_TqWDq6mFvbYrLuCWIU1W3F/view?usp=sharing",
+      "image": "images/las-vegas.png",
+      "dossier_gta": true
+    },
+    {
+      "nom": "New York",
+      "version": "",
+      "taille": "2,6 Go",
+      "description": "Ambiance New York : ENB, ReShade et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
+      "lien": "https://drive.google.com/file/d/1yeH4_0morAh-kuhu9HS_VKltOrwMZo89/view?usp=sharing",
+      "image": "images/new-york.png",
+      "dossier_gta": true
+    },
+    {
+      "nom": "Miami",
+      "version": "",
+      "taille": "8,2 Go",
+      "description": "Ambiance Miami : ENB et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
+      "lien": "https://drive.google.com/file/d/1qmG6YaRwVpqguR3JPRQZDlp6O19OnYDN/view?usp=sharing",
+      "image": "images/miami.png",
+      "dossier_gta": true
+    },
+    {
+      "nom": "Opti",
+      "version": "",
+      "taille": "1,7 Go",
+      "description": "Pack optimisé pour les FPS : QuantV avec preset ReShade, routes, plages, terre et sang retravaillés. Ne touche pas au dossier de GTA V.",
+      "lien": "https://drive.google.com/file/d/1L668ismqC6zJfPUeUp3swQh-O_N9_XDK/view?usp=sharing",
+      "image": "images/opti.png",
+      "dossier_gta": false
+    }
+  ]
+}
