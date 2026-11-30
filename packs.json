@@ -12,7 +12,11 @@
                       "description":  "Ambiance Los Angeles : ENB, ReShade et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
                       "lien":  "https://drive.google.com/file/d/1AuslWfyLmfL0erF73ngHyJBcCYplgl3f/view?usp=sharing",
                       "image":  "images/california.png",
-                      "dossier_gta":  true
+                      "dossier_gta":  true,
+                      "performance":  "moyen",
+                      "galerie":  [
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-galerie-1.png"
+                                  ]
                   },
                   {
                       "nom":  "Las Vegas",
