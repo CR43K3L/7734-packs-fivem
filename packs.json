@@ -18,7 +18,19 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-galerie-1.png"
                                   ],
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-avant.png",
-                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres.png"
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres.png",
+                      "comparaisons":  [
+                                           {
+                                               "titre":  "",
+                                               "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-avant.png",
+                                               "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres.png"
+                                           },
+                                           {
+                                               "titre":  "",
+                                               "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-avant-1.png",
+                                               "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres-1.png"
+                                           }
+                                       ]
                   },
                   {
                       "nom":  "Las Vegas [ BUG QuantV ]",
