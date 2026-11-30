@@ -34,7 +34,9 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-galerie-2.png",
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-galerie-3.png",
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-galerie-4.png"
-                                  ]
+                                  ],
+                      "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-avant.png",
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-apres.png"
                   },
                   {
                       "nom":  "New York",
