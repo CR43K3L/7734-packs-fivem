@@ -49,8 +49,12 @@ Set-Content 'version.txt' $Version -Encoding ASCII
 Invoke-Commande git @('add', '-A')
 Invoke-Commande git @('commit', '-m', "Version $Version")
 Invoke-Commande git @('tag', "v$Version")
-Invoke-Commande git @('push', '--follow-tags')
+Invoke-Commande git @('push')
+Invoke-Commande git @('push', 'origin', "v$Version")   # tag léger : --follow-tags ne l'envoie pas
 
 if (-not $Notes) { $Notes = "Version $Version" }
-Invoke-Commande gh @('release', 'create', "v$Version", 'sortie\7734 Setup.exe', '--title', "7734 v$Version", '--notes', $Notes)
+# Notes passées par fichier : texte sur plusieurs lignes ou commençant par « - » sans souci
+$fichierNotes = Join-Path $env:TEMP "notes-7734-$Version.md"
+[IO.File]::WriteAllText($fichierNotes, $Notes, (New-Object Text.UTF8Encoding $false))
+Invoke-Commande gh @('release', 'create', "v$Version", 'sortie\7734 Setup.exe', '--title', "7734 v$Version", '--notes-file', $fichierNotes)
 Write-Host "Version $Version publiée. Les joueurs verront « Mise à jour disponible » au prochain lancement."
