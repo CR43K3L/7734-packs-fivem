@@ -72,5 +72,9 @@
                     "formulaire":  "https://docs.google.com/forms/d/e/1FAIpQLSf0c7FdEXOjsDLHvCwo7BsOv1iDoJhr39dkMoygmKyzfQuGlg/viewform",
                     "entree":  "entry.1375864092",
                     "resultats_csv":  "https://docs.google.com/spreadsheets/d/e/2PACX-1vT51jAogWfqqp4841apjAqv1nPXiDL5hgOR5EleOCuqImFqueBsswIpT59VnPPWVaX5UVRTfvYq_d2l/pub?gid=1001339540&single=true&output=csv"
-                }
+                },
+    "a_la_une":  {
+                     "pack":  "California",
+                     "libelle":  "PACK DECEMBRE 2026"
+                 }
 }
