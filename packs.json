@@ -59,5 +59,18 @@
                       "texte":  "Mon pack California vient de sortir : l'ambiance de Los Angeles avec ENB, ReShade, textures et un pack son. Il s'installe en un clic depuis l'onglet Packs.\n\nEt ce n'est que le début : à partir de maintenant, un nouveau pack sort chaque mois. Il apparaîtra directement dans l'appli, rien d'autre à faire.",
                       "lien":  ""
                   }
-              ]
+              ],
+    "discord":  "https://discord.gg/zuAtdKRSTn",
+    "sondage":  {
+                    "id":  "s20261130201528",
+                    "question":  "Quel pack pour la suite ?",
+                    "options":  [
+                                    "Pack a thème ( exemple : Japon,Cyberpunk,JDM,etc)",
+                                    "Pack Opti Diamond City Legit ou pas trop",
+                                    "Pack Ultra Réaliste"
+                                ],
+                    "formulaire":  "https://docs.google.com/forms/d/e/1FAIpQLSf0c7FdEXOjsDLHvCwo7BsOv1iDoJhr39dkMoygmKyzfQuGlg/viewform",
+                    "entree":  "entry.1375864092",
+                    "resultats_csv":  "https://docs.google.com/spreadsheets/d/e/2PACX-1vT51jAogWfqqp4841apjAqv1nPXiDL5hgOR5EleOCuqImFqueBsswIpT59VnPPWVaX5UVRTfvYq_d2l/pub?gid=1001339540&single=true&output=csv"
+                }
 }
