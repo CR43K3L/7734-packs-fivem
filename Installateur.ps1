@@ -854,11 +854,12 @@ function Test-BasePropre([string]$FiveM) {
     return @(Get-Couches $FiveM | Where-Object { $_.Etat.type -eq 'nettoyage' }).Count -gt 0
 }
 
-function New-CoucheNettoyage([string]$FiveM, [string]$Gta) {
+function New-CoucheNettoyage([string]$FiveM, [string]$Gta, [string]$Nom = 'Anciens mods, ReShade et ENB', [string]$Type = 'nettoyage') {
     $contenu = Get-ContenuANettoyer $FiveM $Gta
-    if ($contenu.Count -eq 0) { Write-Journal 'Installation propre : rien à mettre de côté.'; return }
+    if ($contenu.Count -eq 0) { Write-Journal 'Rien à mettre de côté : aucun mod, ReShade ni ENB en place.'; return $false }
     if (@($contenu | Where-Object { $_.StartsWith('@gta\') }).Count -gt 0) { Assert-Ecriture $Gta }
-    Write-Journal "Installation propre : $($contenu.Count) anciens fichiers mis de côté (mods, ReShade, ENB)…"
+    $quoi = if ($Type -eq 'vanilla') { 'Jeu vanilla' } else { 'Installation propre' }
+    Write-Journal "$quoi : $($contenu.Count) fichiers mis de côté (mods, ReShade, ENB)…"
 
     $dCouches = Join-Path (Join-Path $FiveM $Script:NomEtat) 'couches'
     [IO.Directory]::CreateDirectory($dCouches) | Out-Null
@@ -869,7 +870,7 @@ function New-CoucheNettoyage([string]$FiveM, [string]$Gta) {
     [IO.Directory]::CreateDirectory($dSauv) | Out-Null
 
     $deplaces = New-Object Collections.Generic.List[string]
-    $etat = { [ordered]@{ nom = 'Anciens mods, ReShade et ENB'; version = ''; type = 'nettoyage'; date = (Get-Date -Format 'dd/MM/yyyy HH:mm');
+    $etat = { [ordered]@{ nom = $Nom; version = ''; type = $Type; date = (Get-Date -Format 'dd/MM/yyyy HH:mm');
                           chemin_gta = [string]$Gta; ajoutes = @(); remplaces = $deplaces.ToArray() } }
     $dossiers = New-Object Collections.Generic.HashSet[string]
     $i = 0
@@ -902,6 +903,25 @@ function New-CoucheNettoyage([string]$FiveM, [string]$Gta) {
             $cur = [IO.Path]::GetDirectoryName($cur)
         }
     }
+    return $true
+}
+
+function Test-JeuVanilla([string]$FiveM) {
+    $couches = @(Get-Couches $FiveM)
+    return $couches.Count -gt 0 -and $couches[-1].Etat.type -eq 'vanilla'
+}
+
+function Set-JeuVanilla([string]$FiveM) {
+    # Met de côté tout ce qui est graphique, par-dessus les packs : « Annuler la dernière installation » les remet tels quels
+    Assert-FiveMFerme
+    Assert-Ecriture $FiveM
+    Assert-CouchesModifiables $FiveM
+    if (Test-JeuVanilla $FiveM) { return $false }
+    $gta = Find-CheminGta $FiveM
+    Write-Journal 'Passage en jeu vanilla…'
+    $fait = New-CoucheNettoyage $FiveM $gta 'Jeu vanilla (sans pack graphique)' 'vanilla'
+    if ($fait) { Write-Journal 'Jeu vanilla : aucun pack graphique actif.' }
+    return [bool]$fait
 }
 
 function Remove-CouchesAuDessusBase([string]$FiveM) {
@@ -961,7 +981,7 @@ function Install-PackDepuisArchive($Pack, [string]$Archive, [string]$FiveM, [str
     Set-Progression 60 'Retrait de l''installation précédente…'
     if ($Propre -and -not (Test-BasePropre $FiveM)) {
         Remove-ToutesCouches $FiveM
-        New-CoucheNettoyage $FiveM (Find-CheminGta $FiveM)
+        $null = New-CoucheNettoyage $FiveM (Find-CheminGta $FiveM)
     } else {
         Remove-CouchesAuDessusBase $FiveM
     }
@@ -973,6 +993,10 @@ function Get-EtatPack($Pack, $Couches) {
     # 'absent' : pas installé  |  'ajour' : installé, rien à faire  |  'maj' : une nouvelle version est en ligne
     $c = @($Couches | Where-Object { $_.Etat.type -eq 'pack' -and $_.Etat.nom -eq $Pack.nom }) | Select-Object -Last 1
     if (-not $c) { return 'absent' }
+    # Jeu vanilla posé par-dessus : le pack est mis de côté, donc pas actif
+    $liste = @($Couches)
+    $iPack = [array]::IndexOf($liste, $c)
+    for ($j = $iPack + 1; $j -lt $liste.Count; $j++) { if ($liste[$j].Etat.type -eq 'vanilla') { return 'absent' } }
     $e = $c.Etat
     $id = $null; try { $id = Get-DriveId ([string]$Pack.lien) } catch { }
     # Nouveau fichier sur Google Drive (lien changé dans packs.json)
@@ -2110,6 +2134,27 @@ $Script:Xaml = @'
             <StackPanel Margin="30,0,30,26" MaxWidth="1240">
               <TextBlock Text="Sauvegardes" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Revenez en arrière si un pack ou une mise à jour fait bugger le jeu." Style="{StaticResource SousTitrePage}"/>
+
+              <!-- Jeu vanilla : retire tous les graphismes sans rien supprimer, réversible en un clic -->
+              <Border CornerRadius="16" Background="{StaticResource Carte}" Padding="20,18" Margin="0,24,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="44" Height="44" CornerRadius="12" Background="#2664D2FF" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE7FC;" FontFamily="{StaticResource Icones}" FontSize="20" Foreground="#64D2FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="16,0,16,0" VerticalAlignment="Center">
+                    <TextBlock Text="Jeu vanilla" FontSize="16" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                    <TextBlock x:Name="TxtVanilla" FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"
+                               Text="Joue sans aucun pack graphique : mods, ReShade et ENB sont mis de côté, rien n'est supprimé. « Annuler la dernière installation » remet ton pack tel quel."/>
+                  </StackPanel>
+                  <Button x:Name="BtnVanilla" Grid.Column="2" Style="{StaticResource Secondaire}" Content="Passer en vanilla" VerticalAlignment="Center"/>
+                </Grid>
+              </Border>
+
               <TextBlock Text="Installations" Style="{StaticResource Rubrique}"/>
               <Border CornerRadius="12" Background="{StaticResource Carte}">
                 <StackPanel x:Name="ListeCouches"/>
@@ -2406,6 +2451,9 @@ function Update-Installe {
     } elseif ($couches.Count -eq 0) {
         $C.TxtInstalle.Text = 'Graphismes d''origine'
         $C.TxtInstalleDate.Text = 'Aucun pack installé'
+    } elseif ($couches[-1].Etat.type -eq 'vanilla') {
+        $C.TxtInstalle.Text = 'Jeu vanilla'
+        $C.TxtInstalleDate.Text = "Sans pack graphique  ·  depuis le $($couches[-1].Etat.date)"
     } else {
         $packs = @($couches | Where-Object { $_.Etat.type -eq 'pack' })
         $majs = @($couches | Where-Object { $_.Etat.type -eq 'maj' })
@@ -2800,7 +2848,7 @@ function Update-PageSauvegardes {
     } else {
         for ($i = $couches.Count - 1; $i -ge 0; $i--) {
             $e = $couches[$i].Etat
-            $type = switch ($e.type) { 'maj' { 'Mise à jour' } 'nettoyage' { 'Mis de côté (installation propre)' } default { 'Pack' } }
+            $type = switch ($e.type) { 'maj' { 'Mise à jour' } 'nettoyage' { 'Mis de côté (installation propre)' } 'vanilla' { 'Jeu vanilla (graphismes mis de côté)' } default { 'Pack' } }
             $nb = @($e.ajoutes | Where-Object { $_ }).Count + @($e.remplaces | Where-Object { $_ }).Count
             $titre = if ($e.version) { "$($e.nom) $($e.version)" } else { [string]$e.nom }
             $badge = $null
@@ -2811,6 +2859,10 @@ function Update-PageSauvegardes {
     }
     $C.BtnAnnulerDerniere.IsEnabled = $couches.Count -gt 0
     $C.BtnToutRestaurer.IsEnabled = $couches.Count -gt 0
+    $vanilla = $couches.Count -gt 0 -and $couches[-1].Etat.type -eq 'vanilla'
+    $C.BtnVanilla.IsEnabled = [bool]$Script:CheminFiveM -and -not $vanilla
+    $C.BtnVanilla.Content = if ($vanilla) { 'Déjà en vanilla' } else { 'Passer en vanilla' }
+    $C.BtnAnnulerDerniere.Content = if ($vanilla) { 'Quitter le vanilla (remettre mes graphismes)' } else { 'Annuler la dernière installation' }
 
     $s = @(Get-SauvegardesReglages)
     if ($s.Count -eq 0) {
@@ -3957,7 +4009,7 @@ function Start-Interface {
             'ZoneDepot', 'CadreDepot', 'TxtDepot', 'TxtDepotSous', 'BtnChoisirFichier', 'BtnInstallerMaj',
             'TxtReglagesSous', 'BtnAppliquer', 'Presets', 'ListeReglages', 'BtnAnnulerReglages', 'TxtSauvReglages',
             'BtnViderCache', 'ListeCache', 'TxtCacheTotal',
-            'ListeCouches', 'BtnAnnulerDerniere', 'BtnToutRestaurer', 'TxtSauvRegl2', 'TxtSauvRegl2Sous', 'BtnRestaurerReglages',
+            'ListeCouches', 'BtnVanilla', 'TxtVanilla', 'BtnAnnulerDerniere', 'BtnToutRestaurer', 'TxtSauvRegl2', 'TxtSauvRegl2Sous', 'BtnRestaurerReglages',
             'ZoneProgression', 'Barre', 'TxtStatut', 'BtnDetails', 'ZoneLog', 'TxtLog',
             'CarteInstalle', 'CarteProgression', 'TxtProgTitre', 'TxtProgNom', 'TxtEta',
             'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
@@ -4247,6 +4299,13 @@ function Start-Interface {
         $nom = $couches[-1].Etat.nom
         if (-not (Show-Alerte "Annuler « $nom » ?" 'Les fichiers seront remis exactement comme avant cette installation.' $true 'Annuler l''installation')) { return }
         Invoke-Operation $null '' { Assert-FiveMFerme; $null = Remove-DerniereCouche $Script:CheminFiveM; Set-Progression 100 "« $nom » annulé." }
+    })
+    $C.BtnVanilla.Add_Click({
+        if (-not (Show-Alerte 'Passer en jeu vanilla ?' 'Mods, ReShade et ENB seront mis de côté (rien n''est supprimé). Pour retrouver ton pack : « Quitter le vanilla » sur cette page.' $true 'Passer en vanilla')) { return }
+        Invoke-Operation $null '' {
+            if (Set-JeuVanilla $Script:CheminFiveM) { Set-Progression 100 'Jeu vanilla : aucun pack graphique actif.' }
+            else { Set-Progression 100 'Déjà vanilla : aucun mod, ReShade ni ENB en place.' }
+        }
     })
     $C.BtnToutRestaurer.Add_Click({
         if (-not (Show-Alerte 'Revenir aux graphismes d''origine ?' 'Tous les packs et mises à jour installés par l''application seront retirés, et vos fichiers d''origine remis en place.' $true 'Tout restaurer')) { return }
