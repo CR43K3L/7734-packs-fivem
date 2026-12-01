@@ -10,7 +10,6 @@
                       "version":  "1.0",
                       "taille":  "4,0 Go",
                       "description":  "Ambiance Los Angeles : ENB, ReShade et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
-                      "lien":  "https://drive.google.com/file/d/1AuslWfyLmfL0erF73ngHyJBcCYplgl3f/view?usp=sharing",
                       "image":  "images/california.png",
                       "dossier_gta":  true,
                       "performance":  "moyen",
@@ -30,14 +29,14 @@
                                                "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-avant-1.png",
                                                "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres-1.png"
                                            }
-                                       ]
+                                       ],
+                      "id":  "california"
                   },
                   {
                       "nom":  "Las Vegas [ BUG QuantV ]",
                       "version":  "1.0",
                       "taille":  "1,8 Go",
                       "description":  "Ambiance Las Vegas : ENB et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
-                      "lien":  "https://drive.google.com/file/d/1ZiZhMheFf_TqWDq6mFvbYrLuCWIU1W3F/view?usp=sharing",
                       "image":  "images/las-vegas.png",
                       "dossier_gta":  true,
                       "performance":  "lourd",
@@ -48,14 +47,14 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-galerie-4.png"
                                   ],
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-avant.png",
-                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-apres.png"
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-apres.png",
+                      "id":  "las-vegas-bug-quantv"
                   },
                   {
                       "nom":  "New York",
                       "version":  "1.0",
                       "taille":  "2,6 Go",
                       "description":  "Ambiance New York : ENB, ReShade et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
-                      "lien":  "https://drive.google.com/file/d/1yeH4_0morAh-kuhu9HS_VKltOrwMZo89/view?usp=sharing",
                       "image":  "images/new-york.png",
                       "dossier_gta":  true,
                       "performance":  "lourd",
@@ -67,14 +66,14 @@
                                            }
                                        ],
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-avant-1.png",
-                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png"
+                      "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png",
+                      "id":  "new-york"
                   },
                   {
                       "nom":  "Miami [ BUG QuantV ]",
                       "version":  "1.0",
                       "taille":  "8,2 Go",
                       "description":  "Ambiance Miami : ENB et textures. Installe aussi les fichiers ENB dans le dossier de GTA V.",
-                      "lien":  "https://drive.google.com/file/d/1qmG6YaRwVpqguR3JPRQZDlp6O19OnYDN/view?usp=sharing",
                       "image":  "images/miami.png",
                       "dossier_gta":  true,
                       "performance":  "lourd",
@@ -82,17 +81,18 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-1.png",
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-2.png",
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-3.png"
-                                  ]
+                                  ],
+                      "id":  "miami-bug-quantv"
                   },
                   {
                       "nom":  "PACK OPTI REALISTE",
                       "version":  "1.0",
                       "taille":  "1,7 Go",
                       "description":  "Pack optimisé pour les FPS : QuantV avec preset ReShade, routes, plages, terre et sang retravaillés. Ne touche pas au dossier de GTA V.",
-                      "lien":  "https://drive.google.com/file/d/1L668ismqC6zJfPUeUp3swQh-O_N9_XDK/view?usp=sharing",
                       "image":  "images/opti.png",
                       "dossier_gta":  false,
-                      "performance":  "leger"
+                      "performance":  "leger",
+                      "id":  "pack-opti-realiste"
                   }
               ],
     "actus":  [
@@ -120,5 +120,6 @@
     "a_la_une":  {
                      "pack":  "California",
                      "libelle":  "PACK DECEMBRE 2026"
-                 }
+                 },
+    "serveur":  "https://7734-packs.galerneau-romanpro.workers.dev"
 }
