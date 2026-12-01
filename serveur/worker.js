@@ -180,18 +180,18 @@ async function retour(url, env) {
   return Response.redirect(vers.toString(), 302);
 }
 
-async function packsDuJoueur(request, env) {
+async function sessionAJour(request, env) {
+  // Session du joueur, avec revérification périodique de l'appartenance au serveur Discord (rien n'est stocké côté serveur).
+  // Renvoie { session, membre, nouveauJeton } ou null si la session est invalide ou l'accès Discord retiré
   const auth = request.headers.get('Authorization') || '';
   const session = await verifier(auth.replace(/^Bearer\s+/i, ''), env.CLE_SESSION);
-  if (!session || session.t !== 'session') return json({ erreur: 'SESSION_INVALIDE' }, 401);
-
-  // Revérification périodique de l'appartenance au serveur Discord (sans rien stocker côté serveur)
+  if (!session || session.t !== 'session') return null;
   let membre = !!session.membre;
   let nouveauJeton = null;
   if (maintenant() - (session.verifie || 0) > REVERIFICATION) {
     const rt = session.rt ? await dechiffrer(session.rt, env.CLE_SESSION) : null;
     const jetons = rt ? await demanderJeton(env, { grant_type: 'refresh_token', refresh_token: rt }) : null;
-    if (!jetons || !jetons.access_token) return json({ erreur: 'SESSION_INVALIDE' }, 401);   // accès retiré sur Discord : reconnexion
+    if (!jetons || !jetons.access_token) return null;   // accès retiré sur Discord : reconnexion
     membre = await estMembre(env, jetons.access_token);
     // Profil relu au passage : nom et photo de profil à jour s'ils ont changé sur Discord
     let profil = session;
@@ -200,6 +200,13 @@ async function packsDuJoueur(request, env) {
     nouveauJeton = await nouvelleSession(env, profil, membre, jetons.refresh_token || rt, session.exp);
     session.nom = profil.nom; session.av = profil.av;
   }
+  return { session, membre, nouveauJeton };
+}
+
+async function packsDuJoueur(request, env) {
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const { session, membre, nouveauJeton } = s;
 
   const { packs, liens } = await lireDonnees(env);
   const siens = packs
@@ -208,6 +215,68 @@ async function packsDuJoueur(request, env) {
   const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liens : {} };
   if (nouveauJeton) reponse.jeton = nouveauJeton;
   return json(reponse);
+}
+
+// ---- Avis : un avis par membre et par pack (note de 1 à 5 + commentaire), modifiable et supprimable
+
+const MAX_AVIS = 200;
+const cleAvis = pack => 'avis:' + pack;
+
+async function lireAvis(env, pack) {
+  const l = await env.PACKS.get(cleAvis(pack), 'json');
+  return Array.isArray(l) ? l : [];
+}
+
+function resumeAvis(liste) {
+  const n = liste.length;
+  const moyenne = n ? Math.round((liste.reduce((s, a) => s + a.note, 0) / n) * 10) / 10 : 0;
+  return { nombre: n, moyenne, avis: [...liste].sort((a, b) => b.date - a.date) };
+}
+
+async function avis(request, url, env) {
+  const pack = url.searchParams.get('pack') || '';
+  if (!/^[a-z0-9-]{1,64}$/.test(pack)) return json({ erreur: 'PACK_INVALIDE' }, 400);
+  // Seuls les packs du catalogue (qui ont un lien sur le serveur) ont des avis : pas de clés inventées
+  const { liens } = await lireDonnees(env);
+  if (!Object.prototype.hasOwnProperty.call(liens, pack)) return json({ erreur: 'PACK_INCONNU' }, 404);
+
+  if (request.method === 'GET') return json(resumeAvis(await lireAvis(env, pack)));
+
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  let liste = await lireAvis(env, pack);
+
+  if (request.method === 'DELETE') {
+    liste = liste.filter(a => a.uid !== s.session.id);
+    await env.PACKS.put(cleAvis(pack), JSON.stringify(liste));
+    return json({ ...resumeAvis(liste), ...extra });
+  }
+  if (request.method === 'POST') {
+    if (!s.membre) return json({ erreur: 'RESERVE_AUX_MEMBRES', ...extra }, 403);
+    let d;
+    try { d = await request.json(); } catch { return json({ erreur: 'JSON_INVALIDE' }, 400); }
+    const note = Number(d && d.note);
+    const texte = typeof (d && d.texte) === 'string' ? d.texte.trim().slice(0, 500) : '';
+    if (!Number.isInteger(note) || note < 1 || note > 5) return json({ erreur: 'NOTE_INVALIDE' }, 400);
+    const a = { uid: s.session.id, nom: s.session.nom, av: s.session.av || null, note, texte, date: maintenant() };
+    liste = [a, ...liste.filter(x => x.uid !== a.uid)].slice(0, MAX_AVIS);
+    await env.PACKS.put(cleAvis(pack), JSON.stringify(liste));
+    return json({ ...resumeAvis(liste), ...extra });
+  }
+  return json({ erreur: 'METHODE' }, 405);
+}
+
+async function adminAvis(request, url, env) {
+  // Modération depuis 7734 Studio : supprimer l'avis d'un membre
+  if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
+  const pack = url.searchParams.get('pack') || '';
+  if (!/^[a-z0-9-]{1,64}$/.test(pack)) return json({ erreur: 'PACK_INVALIDE' }, 400);
+  if (request.method !== 'DELETE') return json({ erreur: 'METHODE' }, 405);
+  const uid = url.searchParams.get('uid') || '';
+  const liste = (await lireAvis(env, pack)).filter(a => a.uid !== uid);
+  await env.PACKS.put(cleAvis(pack), JSON.stringify(liste));
+  return json(resumeAvis(liste));
 }
 
 async function admin(request, env) {
@@ -233,6 +302,8 @@ export default {
       if (url.pathname === '/retour' && request.method === 'GET') return await retour(url, env);
       if (url.pathname === '/packs' && request.method === 'GET') return await packsDuJoueur(request, env);
       if (url.pathname === '/admin/packs') return await admin(request, env);
+      if (url.pathname === '/avis') return await avis(request, url, env);
+      if (url.pathname === '/admin/avis') return await adminAvis(request, url, env);
       if (url.pathname === '/') return json({ service: '7734 packs perso', ok: true });
       return json({ erreur: 'INTROUVABLE' }, 404);
     } catch (e) {

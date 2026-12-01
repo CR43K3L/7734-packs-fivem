@@ -11,7 +11,8 @@ param(
     [switch]$CaptureProgression,
     [switch]$CaptureAlerte,
     [string]$CaptureTaille,
-    [string]$CaptureEcran
+    [string]$CaptureEcran,
+    [string]$CaptureAccueil
 )
 
 $ErrorActionPreference = 'Stop'
@@ -248,7 +249,21 @@ function Assert-FiveMFerme {
     if (Test-FiveMLance) { throw 'FiveM est ouvert. Fermez complètement FiveM puis réessayez.' }
 }
 
+function Resolve-CheminGta([string]$Chemin) {
+    # Dossier de GTA V valide : il contient l'exécutable du jeu
+    if (-not $Chemin) { return $null }
+    $Chemin = $Chemin.TrimEnd('\')
+    foreach ($exe in 'GTA5.exe', 'PlayGTAV.exe') { if (Test-Path -LiteralPath (Join-Path $Chemin $exe)) { return $Chemin } }
+    return $null
+}
+
 function Find-CheminGta([string]$FiveM) {
+    # Dossier choisi par le joueur (écran d'accueil ou page d'un pack) en priorité
+    $param = Get-Parametres
+    if ($param -and $param.chemin_gta) {
+        $p = Resolve-CheminGta ([string]$param.chemin_gta)
+        if ($p) { return $p }
+    }
     # FiveM enregistre le dossier de GTA V dans FiveM.app\CitizenFX.ini (IVPath=...)
     if ($FiveM) {
         $ini = Join-Path $FiveM 'CitizenFX.ini'
@@ -1500,7 +1515,11 @@ function Update-CarteCompte {
         $nb = @($Script:PacksPerso).Count
         $statut = if ($Script:Membre) { 'Membre ✓' } else { 'Pas encore membre' }
         $C.TxtCompteSous.Text = if ($nb -eq 0) { $statut } elseif ($nb -eq 1) { "$statut  ·  1 pack perso" } else { "$statut  ·  $nb packs perso" }
-        $C.BtnCompte.Content = 'Déconnexion'
+        # Icône seule (éteindre) : laisse la place au nom et au statut
+        $C.BtnCompte.Content = [string][char]0xE7E8
+        $C.BtnCompte.FontFamily = $Script:Fenetre.FindResource('Icones')
+        $C.BtnCompte.Padding = New-Object Windows.Thickness(10, 8, 10, 8)
+        $C.BtnCompte.ToolTip = 'Se déconnecter'
         $C.BtnCompte.Background = New-PinceauFige '#3A3A3C'
         $C.BtnCopierId.Visibility = 'Visible'
     } else {
@@ -1511,9 +1530,14 @@ function Update-CarteCompte {
         $C.TxtCompteNom.Text = 'Connexion Discord'
         $C.TxtCompteSous.Text = 'Pour télécharger les packs'
         $C.BtnCompte.Content = 'Connexion'
+        $C.BtnCompte.FontFamily = New-Object Windows.Media.FontFamily('Segoe UI Variable Display, Segoe UI')
+        $C.BtnCompte.Padding = New-Object Windows.Thickness(12, 6, 12, 6)
+        $C.BtnCompte.ToolTip = $null
         $C.BtnCompte.Background = New-PinceauFige '#5865F2'
         $C.BtnCopierId.Visibility = 'Collapsed'
     }
+    # Écran d'accueil ouvert sur l'étape Discord : suit l'état de la connexion
+    if ($C.Bienvenue -and $C.Bienvenue.Visibility -eq 'Visible' -and $Script:EtapeBienvenue -eq 'discord') { Show-Bienvenue 'discord' }
 }
 
 $Script:ScriptAttenteDiscord = {
@@ -1604,6 +1628,8 @@ function Complete-ConnexionDiscord([string]$Jeton) {
         $null = Show-Alerte 'Connexion impossible' 'Le serveur des packs perso ne répond pas. Réessaie dans un moment.'
     }
     Update-ListePacks
+    # Écran d'accueil : connexion faite, on passe aux dossiers du jeu
+    if ($Script:EtapeBienvenue -eq 'discord' -and (Get-SessionDiscord)) { Show-Bienvenue 'dossiers' }
     $nb = @($Script:PacksPerso).Count
     if ($nb -gt 0) {
         $null = Show-Alerte "Bienvenue $((Get-SessionDiscord).Nom) !" $(if ($nb -eq 1) { 'Ton pack perso est disponible dans la liste des packs.' } else { "Tes $nb packs perso sont disponibles dans la liste des packs." })
@@ -1921,6 +1947,78 @@ $Script:Xaml = @'
       <Setter Property="Background" Value="#33FF9F0A"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
+    <!-- Verre : léger dégradé translucide, liseré lumineux en haut (style « liquid glass ») -->
+    <Style x:Key="Verre" TargetType="Border">
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#F0333337" Offset="0"/>
+            <GradientStop Color="#F0232326" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderBrush">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#45FFFFFF" Offset="0"/>
+            <GradientStop Color="#0AFFFFFF" Offset="0.55"/>
+            <GradientStop Color="#18FFFFFF" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <!-- Verre plus dense pour ce qui flotte au-dessus du contenu (barre d'outils, écran d'accueil) -->
+    <Style x:Key="VerreFort" TargetType="Border">
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#E83A3A3F" Offset="0"/>
+            <GradientStop Color="#E8222225" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderBrush">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#66FFFFFF" Offset="0"/>
+            <GradientStop Color="#14FFFFFF" Offset="0.5"/>
+            <GradientStop Color="#26FFFFFF" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Effect">
+        <Setter.Value><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.45" Color="Black"/></Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PiluleOutil" TargetType="ListBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" CornerRadius="19" Padding="15,8" Margin="1,0" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#14FFFFFF"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="b" Property="Background">
+                  <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                      <GradientStop Color="#3DFFFFFF" Offset="0"/>
+                      <GradientStop Color="#17FFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                  </Setter.Value>
+                </Setter>
+                <Setter TargetName="b" Property="BorderBrush" Value="#38FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
 
   <!-- Fenêtre opaque : l'ombre et les coins arrondis sont dessinés par Windows (rendu accéléré par la carte graphique) -->
@@ -1931,12 +2029,12 @@ $Script:Xaml = @'
   <Border x:Name="Cadre" Background="{StaticResource Fond}">
     <Grid x:Name="Racine">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="270"/>
+        <ColumnDefinition Width="0"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
       <!-- Barre latérale -->
-      <Border x:Name="Cote" Grid.Column="0" BorderBrush="#26FFFFFF" BorderThickness="0,0,1,0">
+      <Border x:Name="Cote" Grid.Column="0" Visibility="Collapsed" BorderBrush="#26FFFFFF" BorderThickness="0,0,1,0">
         <Border.Background>
           <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#1B1B1E" Offset="0"/>
@@ -1944,96 +2042,13 @@ $Script:Xaml = @'
           </LinearGradientBrush>
         </Border.Background>
         <DockPanel Margin="16,14,12,16">
-          <Grid DockPanel.Dock="Top">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="BtnFermer"  Style="{StaticResource Feu}" Background="#FF5F57" Content="×" ToolTip="Fermer"/>
-              <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Content="–" ToolTip="Réduire" Margin="8,0,0,0"/>
-              <!-- Taille fixe, calée sur l'écran : bouton vert inactif (gris), comme une fenêtre macOS non redimensionnable -->
-              <Button x:Name="BtnAgrandir" Style="{StaticResource Feu}" Background="#48484A" Content="" IsHitTestVisible="False" Margin="8,0,0,0"/>
-            </StackPanel>
-            <Button x:Name="BtnAide" Style="{StaticResource Lien}" HorizontalAlignment="Right" ToolTip="Revoir le tutoriel" Margin="0,-4,0,-4">
-              <Border Width="22" Height="22" CornerRadius="11" Background="#2C2C2E">
-                <TextBlock Text="?" FontSize="12" FontWeight="Bold" Foreground="#98989F" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              </Border>
-            </Button>
-          </Grid>
+          
 
-          <Grid DockPanel.Dock="Top" Margin="4,22,0,0">
-            <StackPanel Orientation="Horizontal">
-              <Grid>
-                <Border x:Name="LogoPetit" Width="50" Height="50" CornerRadius="12" Background="#2C2C2E"/>
-                <!-- Décor de saison posé sur le logo (bonnet) -->
-                <Canvas x:Name="DecoLogo" IsHitTestVisible="False" Visibility="Collapsed"/>
-              </Grid>
-              <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtTitre" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-                <TextBlock x:Name="TxtSousTitre" FontSize="12" Foreground="{StaticResource Texte2}"/>
-              </StackPanel>
-            </StackPanel>
-            <!-- Petit sapin illuminé à droite du titre -->
-            <Canvas x:Name="DecoSapin" Width="44" Height="60" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-13,2,0" IsHitTestVisible="False" Visibility="Collapsed">
-              <Canvas.LayoutTransform><ScaleTransform ScaleX="0.78" ScaleY="0.78"/></Canvas.LayoutTransform>
-            </Canvas>
-          </Grid>
+          
 
-          <Grid DockPanel.Dock="Bottom">
-            <Border x:Name="CarteInstalle" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11">
-              <StackPanel>
-                <TextBlock Text="ACTUELLEMENT INSTALLÉ" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
-                <TextBlock x:Name="TxtInstalle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                <TextBlock x:Name="TxtInstalleDate" FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,1,0,0" TextWrapping="Wrap"/>
-              </StackPanel>
-            </Border>
-            <!-- Progression : visible depuis toutes les pages, l'appli reste navigable -->
-            <Border x:Name="CarteProgression" CornerRadius="10" Background="{StaticResource Carte}" Padding="14,11" Visibility="Collapsed"
-                    BorderBrush="{StaticResource Accent}" BorderThickness="1">
-              <StackPanel>
-                <TextBlock x:Name="TxtProgTitre" Text="INSTALLATION EN COURS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-                <TextBlock x:Name="TxtProgNom" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                <ProgressBar x:Name="Barre" Height="6" Maximum="100" Margin="0,8,0,7"/>
-                <TextBlock x:Name="TxtStatut" FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
-                <TextBlock x:Name="TxtEta" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,2,0,0"/>
-                <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Détails" FontSize="11" HorizontalAlignment="Left" Margin="-6,3,0,-4"/>
-              </StackPanel>
-            </Border>
-          </Grid>
+          
 
-          <!-- Compte Discord : donne accès aux packs perso attribués au joueur -->
-          <Border x:Name="CarteCompte" DockPanel.Dock="Bottom" Margin="0,0,0,10" CornerRadius="10" Padding="10,8" Background="#14FFFFFF" Visibility="Collapsed">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border x:Name="RondCompte" Width="32" Height="32" CornerRadius="16" Background="#5865F2" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtCompteInitiale" Text="&#xE77B;" FontFamily="{StaticResource Icones}" FontSize="14" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              </Border>
-              <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtCompteNom" Text="Connexion Discord" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" TextTrimming="CharacterEllipsis"/>
-                <TextBlock x:Name="TxtCompteSous" Text="Pour télécharger les packs" FontSize="11" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis"/>
-                <Button x:Name="BtnCopierId" Style="{StaticResource Lien}" Content="Copier mon ID Discord" FontSize="11" HorizontalAlignment="Left" Margin="-6,0,0,-4" Visibility="Collapsed"/>
-              </StackPanel>
-              <Button x:Name="BtnCompte" Grid.Column="2" Style="{StaticResource Pilule}" Background="#5865F2" Content="Connexion" FontSize="12" Padding="12,6" VerticalAlignment="Center"/>
-            </Grid>
-          </Border>
-
-          <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,12">
-            <TextBlock Text="Outils" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,0,0,6"/>
-            <ListBox x:Name="ListeOutils" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-              <ListBox.ItemTemplate>
-                <DataTemplate>
-                  <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="15" Foreground="{StaticResource Accent}" Width="26" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
-                    <Border CornerRadius="8" Background="White" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="{Binding Badge}">
-                      <TextBlock Text="Nouveau" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-                    </Border>
-                  </StackPanel>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </StackPanel>
+          
 
           <ListBox x:Name="ListeAccueil" DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Margin="0,14,0,0">
             <ListBox.ItemTemplate>
@@ -2085,53 +2100,58 @@ $Script:Xaml = @'
         <!-- Teinte de la couleur du pack affiché, en haut de la page -->
         <Border x:Name="TeinteHaut" Grid.RowSpan="2" IsHitTestVisible="False"/>
         <!-- Décor de saison (Noël) : neige derrière les pages et guirlande en haut, sans gêner les clics -->
-        <Canvas x:Name="Neige" Grid.RowSpan="2" IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed"/>
-        <Canvas x:Name="Congere" Grid.RowSpan="2" Height="70" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed"/>
-        <Canvas x:Name="Guirlande" Height="120" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"/>
+        <Canvas x:Name="Congere" Grid.RowSpan="2" Height="70" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed" RenderTransformOrigin="0,1" ClipToBounds="True">
+          <!-- Congère basse : ne passe pas sous le texte des affiches -->
+          <Canvas.RenderTransform><ScaleTransform ScaleY="0.45"/></Canvas.RenderTransform>
+        </Canvas>
 
-        <Grid x:Name="Pages" Margin="0,40,0,0">
+        <Grid x:Name="Pages">
 
-          <!-- Page : à la une -->
+          <!-- Page : accueil (design Cinéma) -->
           <ScrollViewer x:Name="PageAccueil" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
-              <TextBlock Text="À LA UNE" FontSize="12" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-              <TextBlock x:Name="TxtAccueilTitre" Style="{StaticResource TitrePage}" Margin="0,2,0,0"/>
-
-              <Border x:Name="CarteMois" Height="300" CornerRadius="18" Margin="0,16,0,0" Background="#2C2C2E">
-                <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="8" Direction="270" Opacity="0.45"/></Border.Effect>
-                <Grid x:Name="GrilleMois">
-                  <Border x:Name="MoisFond" Margin="-80">
-                    <Border.Effect><BlurEffect Radius="60" RenderingBias="Performance"/></Border.Effect>
-                  </Border>
-                  <Rectangle>
-                    <Rectangle.Fill>
-                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#CC000000" Offset="0"/>
-                        <GradientStop Color="#33000000" Offset="1"/>
-                      </LinearGradientBrush>
-                    </Rectangle.Fill>
-                  </Rectangle>
-                  <Grid Margin="30,26,30,26">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
-                      <Border CornerRadius="8" Background="{StaticResource Accent}" Padding="10,3" HorizontalAlignment="Left">
-                        <TextBlock x:Name="TxtMoisBadge" FontSize="11" FontWeight="Bold" Foreground="White"/>
-                      </Border>
-                      <TextBlock x:Name="TxtMoisNom" FontSize="40" FontWeight="Bold" Foreground="White" Margin="0,10,0,0" TextTrimming="CharacterEllipsis"/>
-                      <TextBlock x:Name="TxtMoisDesc" FontSize="14" Foreground="White" Opacity="0.82" TextWrapping="Wrap" LineHeight="20" Margin="0,4,0,0" MaxHeight="62"/>
-                      <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                        <Button x:Name="BtnMoisInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130"/>
-                        <Button x:Name="BtnMoisVoir" Style="{StaticResource Lien}" Foreground="White" Content="Voir le pack" Margin="14,0,0,0"/>
-                      </StackPanel>
-                    </StackPanel>
-                    <Border x:Name="MoisCouverture" Grid.Column="1" Width="230" Height="230" CornerRadius="16" VerticalAlignment="Center">
-                      <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.6"/></Border.Effect>
-                    </Border>
-                  </Grid>
-                </Grid>
-              </Border>
-
-              <Grid Margin="0,18,0,0">
+            <StackPanel>
+              <TextBlock x:Name="TxtAccueilTitre" Visibility="Collapsed"/>
+              <Grid x:Name="CarteMois" Height="650" ClipToBounds="True">
+                <Border x:Name="MoisFond"/>
+                <Rectangle>
+                  <Rectangle.Fill>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                      <GradientStop Color="#F0101012" Offset="0"/>
+                      <GradientStop Color="#99101012" Offset="0.38"/>
+                      <GradientStop Color="#00101012" Offset="0.72"/>
+                    </LinearGradientBrush>
+                  </Rectangle.Fill>
+                </Rectangle>
+                <Rectangle>
+                  <Rectangle.Fill>
+                    <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                      <GradientStop Color="#FF1C1C1E" Offset="0"/>
+                      <GradientStop Color="#001C1C1E" Offset="0.45"/>
+                    </LinearGradientBrush>
+                  </Rectangle.Fill>
+                </Rectangle>
+                <StackPanel x:Name="GrilleMois" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="64,40,0,0" MaxWidth="720">
+                  <TextBlock x:Name="TxtMoisBadge" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                  <TextBlock x:Name="TxtMoisNom" FontSize="104" FontWeight="Bold" Foreground="White" Margin="-5,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="TxtMoisMeta" FontSize="15" Foreground="#D0FFFFFF" Margin="0,6,0,0"/>
+                  <TextBlock x:Name="TxtMoisDesc" FontSize="17" Foreground="#CCFFFFFF" TextWrapping="Wrap" LineHeight="25" Margin="0,14,0,0" MaxHeight="76" TextTrimming="WordEllipsis"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,28,0,0">
+                    <Button x:Name="BtnMoisInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="160" FontSize="16" Padding="32,13"/>
+                    <Button x:Name="BtnMoisVoir" Style="{StaticResource Secondaire}" Content="Voir le pack" FontSize="16" Padding="28,13" Margin="12,0,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+                <Border x:Name="TagMembres" Style="{StaticResource VerreFort}" CornerRadius="12" Padding="14,8" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,64,120">
+                  <TextBlock Text="Gratuit pour les membres du Discord 7734" FontSize="13" FontWeight="SemiBold" Foreground="White"/>
+                </Border>
+                <Border x:Name="MoisCouverture" Visibility="Collapsed"/>
+              </Grid>
+              <StackPanel Margin="64,-70,0,0">
+                <TextBlock Text="Tous mes packs" FontSize="22" FontWeight="Bold" Foreground="White" Margin="0,0,0,14"/>
+                <ScrollViewer x:Name="DefileRail" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                  <StackPanel x:Name="RailPacks" Orientation="Horizontal" Margin="4,6,64,10"/>
+                </ScrollViewer>
+              </StackPanel>
+              <Grid Margin="64,34,64,48" MaxWidth="1400" HorizontalAlignment="Left">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <!-- Prochain pack : teaser flouté + compte à rebours -->
                 <Border x:Name="CarteProchain" Height="230" CornerRadius="16" Background="#2C2C2E">
@@ -2163,7 +2183,7 @@ $Script:Xaml = @'
                   </Grid>
                 </Border>
                 <!-- Dernière actualité -->
-                <Border x:Name="CarteDerniereActu" Grid.Column="2" Height="230" CornerRadius="16" Background="{StaticResource Carte}" Padding="22,20" Cursor="Hand">
+                <Border x:Name="CarteDerniereActu" Grid.Column="2" Height="230" CornerRadius="16" Style="{StaticResource Verre}" Padding="22,20" Cursor="Hand">
                   <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="DERNIÈRE ACTU" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
                     <Button x:Name="BtnVoirCommu" DockPanel.Dock="Bottom" Style="{StaticResource Lien}" Content="Voir la communauté" HorizontalAlignment="Left" Margin="-6,0,0,-4"/>
@@ -2177,64 +2197,78 @@ $Script:Xaml = @'
             </StackPanel>
           </ScrollViewer>
 
+          <!-- Page : tous les packs (affiches) -->
+          <ScrollViewer x:Name="PageCatalogue" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="64,104,40,40">
+              <TextBlock Text="Mes packs" Style="{StaticResource TitrePage}"/>
+              <TextBlock Text="Gratuits pour les membres du serveur Discord 7734. Clique sur un pack pour tout voir." Style="{StaticResource SousTitrePage}"/>
+              <WrapPanel x:Name="CataloguePacks" Margin="0,26,0,0"/>
+            </StackPanel>
+          </ScrollViewer>
+
           <!-- Page : pack -->
           <ScrollViewer x:Name="PagePack" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
-              <!-- En-tête façon Apple Music : pochette, titre, infos et bouton sur un fond flou du visuel -->
-              <Border x:Name="CarteHero" CornerRadius="22" Background="#2C2C2E" Margin="0,4,0,0">
-                <Border.Effect>
-                  <DropShadowEffect BlurRadius="40" ShadowDepth="12" Direction="270" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
-                <Grid x:Name="HeroGrille" MinHeight="300">
+            <StackPanel>
+              <!-- En-tête Cinéma : image du jeu en plein écran, très grand titre, pochette inclinée -->
+              <Border x:Name="CarteHero" Background="#141416">
+                <Grid x:Name="HeroGrille" Height="620" ClipToBounds="True">
                   <Border x:Name="HeroFond" Margin="-90">
                     <Border.Effect>
                       <BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/>
                     </Border.Effect>
                   </Border>
-                  <!-- Voile : sombre à gauche pour la lisibilité, plus léger à droite pour laisser vivre les couleurs -->
                   <Rectangle>
                     <Rectangle.Fill>
-                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.4">
-                        <GradientStop Color="#C8101012" Offset="0"/>
-                        <GradientStop Color="#7A101012" Offset="0.55"/>
-                        <GradientStop Color="#30101012" Offset="1"/>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#F0101012" Offset="0"/>
+                        <GradientStop Color="#99101012" Offset="0.4"/>
+                        <GradientStop Color="#10101012" Offset="0.75"/>
                       </LinearGradientBrush>
                     </Rectangle.Fill>
                   </Rectangle>
-                  <!-- Reflet fin en haut, comme une plaque de verre -->
-                  <Rectangle Height="1" VerticalAlignment="Top" Fill="#26FFFFFF"/>
-                  <Grid Margin="30">
+                  <Rectangle>
+                    <Rectangle.Fill>
+                      <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                        <GradientStop Color="#FF1C1C1E" Offset="0"/>
+                        <GradientStop Color="#001C1C1E" Offset="0.4"/>
+                      </LinearGradientBrush>
+                    </Rectangle.Fill>
+                  </Rectangle>
+                  <Grid Margin="64,96,72,56">
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="Auto"/>
                       <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="HeroCouverture" Height="230" Width="230" CornerRadius="14" VerticalAlignment="Center">
-                      <Border.Effect>
-                        <DropShadowEffect BlurRadius="34" ShadowDepth="12" Direction="270" Opacity="0.6" Color="Black"/>
-                      </Border.Effect>
-                    </Border>
-                    <StackPanel Grid.Column="1" Margin="32,0,0,0" VerticalAlignment="Center">
-                      <TextBlock x:Name="TxtKickerPack" Text="PACK GRAPHIQUE FIVEM" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-                      <WrapPanel Margin="0,4,0,0">
-                        <TextBlock x:Name="TxtNomPack" FontSize="42" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" Margin="0,0,12,0"/>
-                        <Border x:Name="BadgeEtiquette" Style="{StaticResource Etiquette}" Padding="9,3" CornerRadius="8" Margin="0,8,0,0" Visibility="Collapsed">
-                          <TextBlock x:Name="TxtEtiquette" FontSize="12" FontWeight="Bold" Foreground="#FFB340"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,40,0">
+                      <TextBlock x:Name="TxtKickerPack" Text="PACK GRAPHIQUE FIVEM" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <WrapPanel Margin="0,2,0,0">
+                        <TextBlock x:Name="TxtNomPack" FontSize="96" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" Margin="-4,0,16,0"/>
+                        <Border x:Name="BadgeEtiquette" Style="{StaticResource Etiquette}" Padding="10,4" CornerRadius="9" Margin="0,40,0,0" Visibility="Collapsed">
+                          <TextBlock x:Name="TxtEtiquette" FontSize="13" FontWeight="Bold" Foreground="#FFB340"/>
                         </Border>
                       </WrapPanel>
-                      <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <Border x:Name="BadgePerf" CornerRadius="7" Padding="8,2" Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed">
-                          <TextBlock x:Name="TxtPerf" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                          <TextBlock x:Name="TxtPerf" FontSize="11.5" FontWeight="Bold" Foreground="White"/>
                         </Border>
-                        <TextBlock x:Name="TxtVersion" FontSize="13" Foreground="#C8FFFFFF" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtVersion" FontSize="15" Foreground="#D0FFFFFF" VerticalAlignment="Center"/>
                       </StackPanel>
-                      <TextBlock x:Name="TxtDesc" FontSize="14" Foreground="#B8FFFFFF" TextWrapping="Wrap" Margin="0,14,0,0" LineHeight="21" MaxWidth="620" HorizontalAlignment="Left"/>
-                      <StackPanel Orientation="Horizontal" Margin="0,22,0,0">
-                        <Button x:Name="BtnInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="150" FontSize="15" Padding="28,11"/>
+                      <TextBlock x:Name="TxtDesc" FontSize="17" Foreground="#CCFFFFFF" TextWrapping="Wrap" Margin="0,16,0,0" LineHeight="25" MaxWidth="660" HorizontalAlignment="Left"/>
+                      <StackPanel Orientation="Horizontal" Margin="0,28,0,0">
+                        <Button x:Name="BtnInstaller" Style="{StaticResource Pilule}" Content="Installer" MinWidth="160" FontSize="16" Padding="32,13"/>
+                        <Button x:Name="BtnAvantApres" Style="{StaticResource Secondaire}" Content="Avant / après" FontSize="16" Padding="28,13" Margin="12,0,0,0" Visibility="Collapsed"/>
                       </StackPanel>
                     </StackPanel>
+                    <Border x:Name="HeroCouverture" Grid.Column="1" Height="300" Width="300" CornerRadius="24" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                      <Border.RenderTransform><RotateTransform Angle="3"/></Border.RenderTransform>
+                      <Border.Effect>
+                        <DropShadowEffect BlurRadius="50" ShadowDepth="18" Direction="270" Opacity="0.65" Color="Black"/>
+                      </Border.Effect>
+                    </Border>
                   </Grid>
                 </Grid>
               </Border>
+              <StackPanel Margin="30,4,30,26" MaxWidth="1240">
               <Border x:Name="AvertPerf" CornerRadius="10" Background="#26FF9F0A" Padding="14,9" Margin="0,12,0,0" Visibility="Collapsed">
                 <StackPanel Orientation="Horizontal">
                   <TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#FF9F0A" VerticalAlignment="Center"/>
@@ -2284,7 +2318,41 @@ $Script:Xaml = @'
                 </Grid>
               </StackPanel>
 
-              <Border CornerRadius="12" Background="{StaticResource Carte}" Margin="0,22,0,0">
+              <!-- Avis des membres du serveur Discord -->
+              <StackPanel x:Name="ZoneAvis" Visibility="Collapsed">
+                <TextBlock Text="Avis" Style="{StaticResource Rubrique}"/>
+                <Border Style="{StaticResource Verre}" CornerRadius="18" Padding="24,20">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="190"/>
+                      <ColumnDefinition Width="1"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="TxtAvisMoyenne" Text="-" FontSize="54" FontWeight="Bold" Foreground="White"/>
+                      <TextBlock x:Name="TxtAvisEtoiles" FontSize="18" Foreground="#FFD60A" Margin="2,0,0,0"/>
+                      <TextBlock x:Name="TxtAvisNombre" FontSize="12.5" Foreground="{StaticResource Texte2}" Margin="2,6,0,0"/>
+                    </StackPanel>
+                    <Border Grid.Column="1" Background="#1FFFFFFF" Margin="0,4"/>
+                    <StackPanel Grid.Column="2" Margin="24,0,0,0">
+                      <TextBlock x:Name="TxtAvisFormTitre" Text="Ton avis" FontSize="15" FontWeight="SemiBold" Foreground="White"/>
+                      <StackPanel x:Name="EtoilesAvis" Orientation="Horizontal" Margin="-4,6,0,0"/>
+                      <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1" Margin="0,8,0,0">
+                        <TextBox x:Name="TxtAvisTexte" MaxLength="500" Height="72" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                 Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
+                      </Border>
+                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+                        <Button x:Name="BtnAvisSupprimer" Style="{StaticResource Lien}" Foreground="#98989F" Content="Supprimer mon avis" Visibility="Collapsed" Margin="0,0,10,0"/>
+                        <Button x:Name="BtnAvisPublier" Style="{StaticResource Pilule}" Content="Publier mon avis" FontSize="13" Padding="18,8"/>
+                      </StackPanel>
+                      <TextBlock x:Name="TxtAvisInfo" FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+                <StackPanel x:Name="ListeAvis" Margin="0,12,0,0"/>
+              </StackPanel>
+
+              <Border CornerRadius="12" Style="{StaticResource Verre}" Margin="0,22,0,0" Visibility="Collapsed">
                 <StackPanel>
                   <Grid Margin="16,12,12,12">
                     <Grid.ColumnDefinitions>
@@ -2298,6 +2366,20 @@ $Script:Xaml = @'
                     </StackPanel>
                     <Button x:Name="BtnOuvrir" Grid.Column="1" Style="{StaticResource Lien}" Content="Ouvrir" Margin="12,0,4,0"/>
                     <Button x:Name="BtnParcourir" Grid.Column="2" Style="{StaticResource Lien}" Content="Modifier…"/>
+                  </Grid>
+                  <Border Height="1" Background="{StaticResource Separateur}" Margin="16,0,0,0"/>
+                  <Grid Margin="16,12,12,12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="Dossier GTA V" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                      <TextBlock x:Name="TxtCheminGta" FontSize="12" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button x:Name="BtnOuvrirGta" Grid.Column="1" Style="{StaticResource Lien}" Content="Ouvrir" Margin="12,0,4,0"/>
+                    <Button x:Name="BtnParcourirGta" Grid.Column="2" Style="{StaticResource Lien}" Content="Modifier…"/>
                   </Grid>
                   <Border Height="1" Background="{StaticResource Separateur}" Margin="16,0,0,0"/>
                   <StackPanel x:Name="LignePropre" Visibility="Collapsed">
@@ -2321,18 +2403,19 @@ $Script:Xaml = @'
                     </Grid.ColumnDefinitions>
                     <StackPanel>
                       <TextBlock Text="Un souci après l'installation ?" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
-                      <TextBlock Text="Revenez en arrière depuis les sauvegardes." FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                      <TextBlock Text="Revenez en arrière depuis Backup." FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
                     </StackPanel>
-                    <Button x:Name="BtnVersSauvegardes" Grid.Column="1" Style="{StaticResource Lien}" Content="Sauvegardes"/>
+                    <Button x:Name="BtnVersSauvegardes" Grid.Column="1" Style="{StaticResource Lien}" Content="Backup"/>
                   </Grid>
                 </StackPanel>
               </Border>
+              </StackPanel>
             </StackPanel>
           </ScrollViewer>
 
           <!-- Page : QuantV update -->
           <ScrollViewer x:Name="PageImport" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
               <TextBlock Text="QuantV update" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Installez une mise à jour QuantV en suivant la procédure officielle, ou tout autre pack fourni en .zip." Style="{StaticResource SousTitrePage}"/>
               <Grid x:Name="ZoneDepot" Height="250" Margin="0,22,0,0" AllowDrop="True" Background="Transparent">
@@ -2346,7 +2429,7 @@ $Script:Xaml = @'
               </Grid>
               <StackPanel x:Name="ZoneQuantV" Visibility="Collapsed">
                 <TextBlock Text="Options QuantV" Style="{StaticResource Rubrique}"/>
-                <Border CornerRadius="12" Background="{StaticResource Carte}">
+                <Border CornerRadius="12" Style="{StaticResource Verre}">
                   <StackPanel x:Name="ListeOptionsQuantV"/>
                 </Border>
               </StackPanel>
@@ -2356,7 +2439,7 @@ $Script:Xaml = @'
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="TxtNoteImport" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" LineHeight="18"
-                           Text="La mise à jour s'installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l'annuler à tout moment depuis Sauvegardes."/>
+                           Text="La mise à jour s'installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l'annuler à tout moment depuis Backup."/>
                 <Button x:Name="BtnInstallerMaj" Grid.Column="1" Style="{StaticResource Pilule}" Content="Installer" MinWidth="130" Margin="20,0,0,0" IsEnabled="False"/>
               </Grid>
             </StackPanel>
@@ -2364,7 +2447,7 @@ $Script:Xaml = @'
 
           <!-- Page : paramètres graphiques -->
           <ScrollViewer x:Name="PageReglages" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2377,11 +2460,11 @@ $Script:Xaml = @'
                 <Button x:Name="BtnAppliquer" Grid.Column="1" Style="{StaticResource Pilule}" Content="Appliquer" MinWidth="120" VerticalAlignment="Center"/>
               </Grid>
               <TextBlock Text="Préréglage" Style="{StaticResource Rubrique}"/>
-              <Border Background="{StaticResource Carte}" CornerRadius="10" Padding="3">
+              <Border Style="{StaticResource Verre}" CornerRadius="10" Padding="3">
                 <UniformGrid x:Name="Presets" Rows="1"/>
               </Border>
               <TextBlock Text="Réglages détaillés" Style="{StaticResource Rubrique}"/>
-              <Border CornerRadius="12" Background="{StaticResource Carte}">
+              <Border CornerRadius="12" Style="{StaticResource Verre}">
                 <StackPanel x:Name="ListeReglages"/>
               </Border>
               <Grid Margin="0,12,0,0">
@@ -2393,7 +2476,7 @@ $Script:Xaml = @'
 
           <!-- Page : cache -->
           <ScrollViewer x:Name="PageCache" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2405,7 +2488,7 @@ $Script:Xaml = @'
                 </StackPanel>
                 <Button x:Name="BtnViderCache" Grid.Column="1" Style="{StaticResource Pilule}" Background="#FF453A" Content="Vider le cache" VerticalAlignment="Center" Margin="16,0,0,0"/>
               </Grid>
-              <Border CornerRadius="12" Background="{StaticResource Carte}" Margin="0,24,0,0">
+              <Border CornerRadius="12" Style="{StaticResource Verre}" Margin="0,24,0,0">
                 <StackPanel x:Name="ListeCache"/>
               </Border>
               <TextBlock x:Name="TxtCacheTotal" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="6,14,0,0"/>
@@ -2416,12 +2499,12 @@ $Script:Xaml = @'
 
           <!-- Page : sauvegardes -->
           <ScrollViewer x:Name="PageSauvegardes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
-              <TextBlock Text="Sauvegardes" Style="{StaticResource TitrePage}"/>
+            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+              <TextBlock Text="Backup" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Revenez en arrière si un pack ou une mise à jour fait bugger le jeu." Style="{StaticResource SousTitrePage}"/>
 
               <!-- Jeu vanilla : retire tous les graphismes sans rien supprimer, réversible en un clic -->
-              <Border CornerRadius="16" Background="{StaticResource Carte}" Padding="20,18" Margin="0,24,0,0">
+              <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" Margin="0,24,0,0">
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -2441,7 +2524,7 @@ $Script:Xaml = @'
               </Border>
 
               <TextBlock Text="Installations" Style="{StaticResource Rubrique}"/>
-              <Border CornerRadius="12" Background="{StaticResource Carte}">
+              <Border CornerRadius="12" Style="{StaticResource Verre}">
                 <StackPanel x:Name="ListeCouches"/>
               </Border>
               <Grid Margin="0,10,0,0">
@@ -2449,7 +2532,7 @@ $Script:Xaml = @'
                 <Button x:Name="BtnToutRestaurer" Style="{StaticResource Lien}" Foreground="#FF453A" Content="Tout restaurer (graphismes d'origine)" HorizontalAlignment="Right"/>
               </Grid>
               <TextBlock Text="Paramètres graphiques" Style="{StaticResource Rubrique}"/>
-              <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12,12,12">
+              <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12,12,12">
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -2467,7 +2550,7 @@ $Script:Xaml = @'
 
           <!-- Page : communauté (actus, sondage, Discord) -->
           <ScrollViewer x:Name="PageCommu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,0,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2483,7 +2566,7 @@ $Script:Xaml = @'
 
               <StackPanel x:Name="ZoneSondage" Visibility="Collapsed">
                 <TextBlock Text="Sondage" Style="{StaticResource Rubrique}"/>
-                <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,18,20,16">
+                <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="20,18,20,16">
                   <StackPanel>
                     <TextBlock x:Name="TxtSondageQuestion" FontSize="19" FontWeight="Bold" Foreground="{StaticResource Texte}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="TxtSondageSous" FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,4,0,16" TextWrapping="Wrap"/>
@@ -2503,6 +2586,103 @@ $Script:Xaml = @'
           </ScrollViewer>
         </Grid>
 
+        <!-- Décor de Noël au premier plan (non cliquable) : visible même sur les grandes images -->
+        <Canvas x:Name="Neige" Grid.RowSpan="2" IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed"/>
+        <Canvas x:Name="Guirlande" Height="120" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"/>
+
+        <!-- Outils : capsule flottante en verre, au-dessus des pages -->
+        <Border x:Name="BarreOutils" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,18,0,0" CornerRadius="24" Padding="5" Style="{StaticResource VerreFort}">
+          <ListBox x:Name="ListeOutils" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource PiluleOutil}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBlock Text="{Binding Nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                  <Ellipse Width="7" Height="7" Fill="{StaticResource Accent}" Margin="6,0,0,0" VerticalAlignment="Top" Visibility="{Binding Badge}"/>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
+
+        <!-- En-tête (design Cinéma) : feux et logo à gauche, compte à droite -->
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="22,20,0,0">
+          <Grid VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="BtnFermer"  Style="{StaticResource Feu}" Background="#FF5F57" Content="×" ToolTip="Fermer"/>
+              <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Content="–" ToolTip="Réduire" Margin="8,0,0,0"/>
+              <!-- Taille fixe, calée sur l'écran : bouton vert inactif (gris), comme une fenêtre macOS non redimensionnable -->
+              <Button x:Name="BtnAgrandir" Style="{StaticResource Feu}" Background="#48484A" Content="" IsHitTestVisible="False" Margin="8,0,0,0"/>
+            </StackPanel>
+            <Button x:Name="BtnAide" Style="{StaticResource Lien}" HorizontalAlignment="Right" ToolTip="Revoir le tutoriel" Margin="0,-4,0,-4" Visibility="Collapsed">
+              <Border Width="22" Height="22" CornerRadius="11" Background="#2C2C2E">
+                <TextBlock Text="?" FontSize="12" FontWeight="Bold" Foreground="#98989F" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </Button>
+          </Grid>
+          <Grid Width="250" Margin="18,0,0,0" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+              <Grid>
+                <Border x:Name="LogoPetit" Width="50" Height="50" CornerRadius="12" Background="#2C2C2E"/>
+                <!-- Décor de saison posé sur le logo (bonnet) -->
+                <Canvas x:Name="DecoLogo" IsHitTestVisible="False" Visibility="Collapsed"/>
+              </Grid>
+              <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtTitre" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                <TextBlock x:Name="TxtSousTitre" FontSize="12" Foreground="{StaticResource Texte2}"/>
+              </StackPanel>
+            </StackPanel>
+            <!-- Petit sapin illuminé à droite du titre -->
+            <Canvas x:Name="DecoSapin" Width="44" Height="60" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-13,2,0" IsHitTestVisible="False" Visibility="Collapsed">
+              <Canvas.LayoutTransform><ScaleTransform ScaleX="0.78" ScaleY="0.78"/></Canvas.LayoutTransform>
+            </Canvas>
+          </Grid>
+        </StackPanel>
+        <Border x:Name="CarteCompte" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,22,0" Width="300" CornerRadius="26" Padding="8,7,8,7" Style="{StaticResource VerreFort}" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border x:Name="RondCompte" Width="32" Height="32" CornerRadius="16" Background="#5865F2" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtCompteInitiale" Text="&#xE77B;" FontFamily="{StaticResource Icones}" FontSize="14" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtCompteNom" Text="Connexion Discord" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TxtCompteSous" Text="Pour télécharger les packs" FontSize="11" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="BtnCopierId" Style="{StaticResource Lien}" Content="Copier mon ID Discord" FontSize="11" HorizontalAlignment="Left" Margin="-6,0,0,-4" Visibility="Collapsed"/>
+              </StackPanel>
+              <Button x:Name="BtnCompte" Grid.Column="2" Style="{StaticResource Pilule}" Background="#5865F2" Content="Connexion" FontSize="12" Padding="12,6" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+        <!-- Progression d'une installation : carte flottante en bas à droite -->
+        <Grid HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,22,22" Width="330">
+            <Border x:Name="CarteInstalle" CornerRadius="10" Style="{StaticResource Verre}" Padding="14,11" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock Text="ACTUELLEMENT INSTALLÉ" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+                <TextBlock x:Name="TxtInstalle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="TxtInstalleDate" FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,1,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <!-- Progression : visible depuis toutes les pages, l'appli reste navigable -->
+            <Border x:Name="CarteProgression" CornerRadius="16" Style="{StaticResource VerreFort}" Padding="14,11" Visibility="Collapsed"
+                    BorderBrush="{StaticResource Accent}" BorderThickness="1">
+              <StackPanel>
+                <TextBlock x:Name="TxtProgTitre" Text="INSTALLATION EN COURS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                <TextBlock x:Name="TxtProgNom" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                <ProgressBar x:Name="Barre" Height="6" Maximum="100" Margin="0,8,0,7"/>
+                <TextBlock x:Name="TxtStatut" FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="TxtEta" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,2,0,0"/>
+                <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Détails" FontSize="11" HorizontalAlignment="Left" Margin="-6,3,0,-4"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+
         <!-- Détails techniques (journal), ouverts depuis la carte de progression -->
         <Border x:Name="ZoneProgression" Grid.Row="1" Margin="30,0,30,20" Visibility="Collapsed">
           <StackPanel>
@@ -2511,6 +2691,68 @@ $Script:Xaml = @'
                        Foreground="#98989F" FontFamily="Cascadia Mono, Consolas" FontSize="11" Padding="10"
                        VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"/>
             </Border>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Premier lancement : connexion Discord obligatoire, puis dossiers FiveM et GTA V -->
+      <Grid x:Name="Bienvenue" Grid.ColumnSpan="2" Visibility="Collapsed">
+        <Rectangle>
+          <Rectangle.Fill>
+            <RadialGradientBrush Center="0.5,0.3" GradientOrigin="0.5,0.25" RadiusX="0.9" RadiusY="0.9">
+              <GradientStop Color="#F52A2430" Offset="0"/>
+              <GradientStop Color="#FC0E0E10" Offset="1"/>
+            </RadialGradientBrush>
+          </Rectangle.Fill>
+        </Rectangle>
+        <Border Width="540" Style="{StaticResource VerreFort}" CornerRadius="30" Padding="44,38" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <StackPanel>
+            <Border x:Name="BienvenueLogo" Width="88" Height="88" CornerRadius="21" HorizontalAlignment="Center" Background="#3A3A3C"/>
+            <TextBlock x:Name="BienvenueEtape" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}" HorizontalAlignment="Center" Margin="0,24,0,0"/>
+            <TextBlock x:Name="BienvenueTitre" FontSize="28" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            <TextBlock x:Name="BienvenueTexte" FontSize="14" Foreground="#B8FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" LineHeight="21" Margin="0,10,0,0"/>
+            <StackPanel x:Name="EtapeDiscord" Margin="0,28,0,0">
+              <Button x:Name="BtnBienvenueDiscord" Style="{StaticResource Pilule}" Background="#5865F2" HorizontalAlignment="Center" Padding="30,12" FontSize="15">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="&#xE77B;" FontFamily="{StaticResource Icones}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="TxtBtnBienvenue" Text="Se connecter avec Discord" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
+              <TextBlock x:Name="TxtBienvenueStatut" FontSize="12" Foreground="#98989F" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,14,0,0"/>
+            </StackPanel>
+            <StackPanel x:Name="EtapeDossiers" Margin="0,26,0,0" Visibility="Collapsed">
+              <Border Style="{StaticResource Verre}" CornerRadius="14" Padding="16,12">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="TxtEtatFiveM" FontFamily="{StaticResource Icones}" FontSize="16" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="FiveM" FontSize="13.5" FontWeight="SemiBold" Foreground="White"/>
+                    <TextBlock x:Name="TxtBienvenueFiveM" FontSize="11.5" Foreground="#98989F" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                  <Button x:Name="BtnBienvenueFiveM" Grid.Column="2" Style="{StaticResource Lien}" Content="Choisir…"/>
+                </Grid>
+              </Border>
+              <Border Style="{StaticResource Verre}" CornerRadius="14" Padding="16,12" Margin="0,10,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="TxtEtatGta" FontFamily="{StaticResource Icones}" FontSize="16" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="GTA V" FontSize="13.5" FontWeight="SemiBold" Foreground="White"/>
+                    <TextBlock x:Name="TxtBienvenueGta" FontSize="11.5" Foreground="#98989F" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                  <Button x:Name="BtnBienvenueGta" Grid.Column="2" Style="{StaticResource Lien}" Content="Choisir…"/>
+                </Grid>
+              </Border>
+              <Button x:Name="BtnBienvenueContinuer" Style="{StaticResource Pilule}" Content="C'est parti" HorizontalAlignment="Center" Margin="0,26,0,0" Padding="36,11" FontSize="15"/>
+            </StackPanel>
           </StackPanel>
         </Border>
       </Grid>
@@ -2704,7 +2946,7 @@ function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false,
 
 function Show-Page([string]$Nom) {
     $C = $Script:C
-    foreach ($p in 'PageAccueil', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
+    foreach ($p in 'PageAccueil', 'PageCatalogue', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
         $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
     }
     $C[$Nom].ScrollToTop()
@@ -2713,6 +2955,7 @@ function Show-Page([string]$Nom) {
     if ($Nom -notin 'PagePack', 'PageAccueil') { Set-Accent $null }
     switch ($Nom) {
         'PageAccueil'     { Update-PageAccueil }
+        'PageCatalogue'   { Update-Affiches }
         'PageReglages'    { Update-PageReglages }
         'PageCache'       { Update-PageCache }
         'PageSauvegardes' { Update-PageSauvegardes }
@@ -2722,6 +2965,8 @@ function Show-Page([string]$Nom) {
 
 function Select-Outil([string]$Page) {
     $i = [array]::IndexOf(@($Script:Outils | ForEach-Object { $_.Page }), $Page)
+    # Déjà sélectionné (ex. retour depuis la page d'un pack) : on affiche quand même la page
+    if ($Script:C.ListeOutils.SelectedIndex -eq $i) { $Script:C.ListePacks.SelectedIndex = -1; Show-Page $Page; return }
     $Script:C.ListeOutils.SelectedIndex = $i
 }
 
@@ -2753,6 +2998,8 @@ function Update-Installe {
     }
     Update-LignePropre
     $C.TxtChemin.Text = if ($Script:CheminFiveM) { $Script:CheminFiveM } else { 'Introuvable : cliquez sur Modifier…' }
+    $gtaAff = Find-CheminGta $Script:CheminFiveM
+    $C.TxtCheminGta.Text = if ($gtaAff) { $gtaAff } else { 'Introuvable : cliquez sur Modifier…' }
 
     $i = $Script:IndexPack
     if ($i -ge 0) {
@@ -2785,17 +3032,17 @@ function Update-LignePropre {
     $Script:NbANettoyer = 0
     if (-not $Script:CheminFiveM) { $C.LignePropre.Visibility = 'Collapsed'; return }
     if (Test-BasePropre $Script:CheminFiveM) {
-        $C.LignePropre.Visibility = 'Visible'
+        $C.LignePropre.Visibility = 'Collapsed'   # installation propre obligatoire : rien à afficher
         $C.ChkPropre.Visibility = 'Collapsed'
         $C.TxtPropre.Text = 'Base propre active'
-        $C.TxtPropreSous.Text = 'Vos anciens mods, ReShade et ENB sont mis de côté. « Tout restaurer » dans Sauvegardes les remet en place.'
+        $C.TxtPropreSous.Text = 'Vos anciens mods, ReShade et ENB sont mis de côté. « Tout restaurer » dans Backup les remet en place.'
         return
     }
     $contenu = Get-ContenuANettoyer $Script:CheminFiveM (Find-CheminGta $Script:CheminFiveM)
     $suivis = @(Get-Couches $Script:CheminFiveM).Count -gt 0
     if ($contenu.Count -eq 0) { $C.LignePropre.Visibility = 'Collapsed'; return }
     $Script:NbANettoyer = $contenu.Count
-    $C.LignePropre.Visibility = 'Visible'
+    $C.LignePropre.Visibility = 'Collapsed'   # installation propre obligatoire : rien à afficher
     $C.ChkPropre.Visibility = 'Visible'
     $C.TxtPropre.Text = 'Installation propre (recommandé)'
     $nbMods = @($contenu | Where-Object { $_ -like 'mods\*' }).Count
@@ -2827,7 +3074,7 @@ function Set-Hero([string]$Chemin) {
     $src = $net.ImageSource
     $ratio = if ($src.PixelHeight -gt 0) { $src.PixelWidth / $src.PixelHeight } else { 1 }
     # Pochette : 230 px de haut, et jamais plus large que 40 % de l'en-tête (visuels très larges)
-    $h = 230
+    $h = 300
     $l = [Math]::Min($h * $ratio, [Math]::Max(180, $C.HeroGrille.ActualWidth * 0.4))
     if ($l -lt $h * $ratio) { $h = $l / $ratio }
     $C.HeroCouverture.Width = $l
@@ -2857,7 +3104,190 @@ function Show-Pack([int]$Index) {
     Show-Performance $p
     Show-Comparateur $p
     Show-Galerie $p
+    # En-tête Cinéma : la capture en jeu en grand (nette), sinon la couverture floutée
+    $scene = $null
+    foreach ($u in @($p.galerie | Where-Object { $_ })) { $scene = Get-ImageApercu ([string]$u); if ($scene) { break } }
+    if ($scene) {
+        $fond = New-ImageBrush $scene 1600
+        if ($fond) { $C.HeroFond.Background = $fond; $C.HeroFond.Margin = New-Object Windows.Thickness(0); $C.HeroFond.Effect.Radius = 0 }
+    } else { $C.HeroFond.Margin = New-Object Windows.Thickness(-90); $C.HeroFond.Effect.Radius = 70 }
+    $C.BtnAvantApres.Visibility = $C.ZoneComparateur.Visibility
     Update-Installe
+    Show-Avis $p
+}
+
+# ---- Avis des membres (stockés sur le serveur 7734)
+
+function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
+    # Requête authentifiée vers le serveur ; renvoie @{ Statut; Donnees }. Garde le jeton renouvelé par le serveur
+    $s = Get-SessionDiscord
+    $req = [Net.HttpWebRequest]::Create(([string]$Script:Config.serveur).TrimEnd('/') + $Chemin)
+    $req.Method = $Methode
+    $req.UserAgent = '7734-PacksGFX'
+    $req.Timeout = 8000
+    if ($s) { $req.Headers['Authorization'] = 'Bearer ' + $s.Jeton }
+    if ($null -ne $Corps) {
+        $octets = [Text.Encoding]::UTF8.GetBytes(($Corps | ConvertTo-Json -Compress))
+        $req.ContentType = 'application/json; charset=utf-8'
+        $req.ContentLength = $octets.Length
+        $flux = $req.GetRequestStream(); $flux.Write($octets, 0, $octets.Length); $flux.Close()
+    }
+    try { $rep = $req.GetResponse() } catch [Net.WebException] {
+        $rep = $_.Exception.Response
+        if (-not $rep) { throw }
+    }
+    try {
+        $texte = (New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd()
+        $d = $null; try { $d = $texte | ConvertFrom-Json } catch { }
+        if ($d -and $d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
+        return @{ Statut = [int]$rep.StatusCode; Donnees = $d }
+    } finally { $rep.Close() }
+}
+
+function Format-Etoiles([double]$Note) {
+    $plein = [int][Math]::Round($Note)
+    return ([string][char]0x2605 * $plein) + ([string][char]0x2606 * (5 - $plein))
+}
+
+function Show-Avis($Pack) {
+    $C = $Script:C
+    $Script:AvisPack = $null
+    if (-not $Script:Config.serveur -or -not [string]$Pack.id -or $Pack.perso) { $C.ZoneAvis.Visibility = 'Collapsed'; return }
+    $Script:AvisPack = [string]$Pack.id
+    $C.ZoneAvis.Visibility = 'Visible'
+    $C.TxtAvisMoyenne.Text = '-'; $C.TxtAvisEtoiles.Text = ''; $C.TxtAvisNombre.Text = 'Chargement des avis…'
+    $C.ListeAvis.Children.Clear()
+    $C.TxtAvisTexte.Text = ''; $Script:NoteChoisie = 0; Update-EtoilesAvis
+    # Lecture en arrière-plan : changer de pack reste instantané
+    $wc = New-Object Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = '7734-PacksGFX'
+    $Script:TacheAvis = @{ Pack = $Script:AvisPack; Tache = $wc.DownloadStringTaskAsync(([string]$Script:Config.serveur).TrimEnd('/') + '/avis?pack=' + [Uri]::EscapeDataString($Script:AvisPack)) }
+    if (-not $Script:MinuteurAvis) {
+        $Script:MinuteurAvis = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurAvis.Interval = [TimeSpan]::FromMilliseconds(150)
+        $Script:MinuteurAvis.Add_Tick({
+            $t = $Script:TacheAvis
+            if (-not $t -or -not $t.Tache.IsCompleted) { return }
+            $Script:TacheAvis = $null
+            $Script:MinuteurAvis.Stop()
+            if ($t.Pack -ne $Script:AvisPack) { return }   # l'utilisateur a changé de pack entre-temps
+            if ($t.Tache.Status -eq 'RanToCompletion') { try { Show-ResultatAvis ($t.Tache.Result | ConvertFrom-Json) } catch { } }
+            else { $Script:C.TxtAvisNombre.Text = 'Avis indisponibles pour le moment.' }
+        })
+    }
+    $Script:MinuteurAvis.Start()
+}
+
+function Update-EtoilesAvis {
+    # Cinq étoiles cliquables pour noter le pack
+    $C = $Script:C
+    $C.EtoilesAvis.Children.Clear()
+    for ($i = 1; $i -le 5; $i++) {
+        $b = New-Object Windows.Controls.Button
+        $b.Style = $Script:Fenetre.FindResource('Lien')
+        $b.Content = [string][char]$(if ($i -le $Script:NoteChoisie) { 0x2605 } else { 0x2606 })
+        $b.FontSize = 24
+        $b.Foreground = New-PinceauFige $(if ($i -le $Script:NoteChoisie) { '#FFD60A' } else { '#636366' })
+        $b.Tag = $i
+        $b.ToolTip = "$i / 5"
+        $b.Add_Click({ param($s, $e) $Script:NoteChoisie = [int]$s.Tag; Update-EtoilesAvis })
+        $null = $C.EtoilesAvis.Children.Add($b)
+    }
+}
+
+function New-CarteAvis($Avis) {
+    $carte = New-Object Windows.Controls.Border
+    $carte.Style = $Script:Fenetre.FindResource('Verre')
+    $carte.CornerRadius = New-Object Windows.CornerRadius(14)
+    $carte.Padding = New-Object Windows.Thickness(16, 12, 16, 12)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 8)
+    $g = New-Object Windows.Controls.Grid
+    foreach ($w in 'Auto', '*') { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = (New-Object Windows.GridLengthConverter).ConvertFromString($w); $g.ColumnDefinitions.Add($cd) }
+    # Photo de profil Discord si elle est déjà en cache, sinon l'initiale (la photo est récupérée pour la prochaine fois)
+    $rond = New-Object Windows.Controls.Border
+    $rond.Width = 36; $rond.Height = 36; $rond.CornerRadius = New-Object Windows.CornerRadius(18); $rond.VerticalAlignment = 'Top'
+    $rond.Background = New-PinceauFige '#5865F2'
+    $photo = $null
+    if ($Avis.av -and [string]$Avis.av -match '^[A-Za-z0-9_]+$' -and [string]$Avis.uid -match '^\d+$') {
+        $url = "https://cdn.discordapp.com/avatars/$($Avis.uid)/$($Avis.av).png?size=64"
+        $cache = Join-Path $env:TEMP ("PackGFX_apercu_" + [Math]::Abs($url.GetHashCode()).ToString() + ".img")
+        if (Test-Path -LiteralPath $cache) { $photo = New-ImageBrush $cache 64 }
+        else { try { $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'Mozilla/5.0'; $null = $wc.DownloadFileTaskAsync($url, $cache) } catch { } }
+    }
+    if ($photo) { $rond.Background = $photo }
+    else {
+        $ini = New-Object Windows.Controls.TextBlock
+        $ini.Text = if ($Avis.nom) { ([string]$Avis.nom).Substring(0, 1).ToUpper() } else { '?' }
+        $ini.FontSize = 14; $ini.FontWeight = 'Bold'; $ini.Foreground = [Windows.Media.Brushes]::White
+        $ini.HorizontalAlignment = 'Center'; $ini.VerticalAlignment = 'Center'
+        $rond.Child = $ini
+    }
+    $droite = New-Object Windows.Controls.StackPanel
+    $droite.Margin = New-Object Windows.Thickness(12, 0, 0, 0)
+    [Windows.Controls.Grid]::SetColumn($droite, 1)
+    $entete = New-Object Windows.Controls.TextBlock
+    $r1 = New-Object Windows.Documents.Run([string]$Avis.nom); $r1.FontWeight = 'SemiBold'; $r1.Foreground = [Windows.Media.Brushes]::White
+    $r2 = New-Object Windows.Documents.Run('   ' + (Format-Etoiles ([double]$Avis.note))); $r2.Foreground = New-PinceauFige '#FFD60A'
+    $date = ([DateTimeOffset]::FromUnixTimeSeconds([long]$Avis.date)).LocalDateTime.ToString('dd/MM/yyyy')
+    $r3 = New-Object Windows.Documents.Run("   $date"); $r3.Foreground = New-PinceauFige '#98989F'; $r3.FontSize = 11.5
+    $entete.Inlines.Add($r1); $entete.Inlines.Add($r2); $entete.Inlines.Add($r3)
+    $entete.FontSize = 13.5
+    $null = $droite.Children.Add($entete)
+    if ($Avis.texte) {
+        $txt = New-Object Windows.Controls.TextBlock
+        $txt.Text = [string]$Avis.texte; $txt.TextWrapping = 'Wrap'; $txt.FontSize = 13; $txt.LineHeight = 19
+        $txt.Foreground = New-PinceauFige '#C8FFFFFF'; $txt.Margin = New-Object Windows.Thickness(0, 4, 0, 0)
+        $null = $droite.Children.Add($txt)
+    }
+    $null = $g.Children.Add($rond); $null = $g.Children.Add($droite)
+    $carte.Child = $g
+    return $carte
+}
+
+function Show-ResultatAvis($Donnees) {
+    $C = $Script:C
+    $n = [int]$Donnees.nombre
+    if ($n -eq 0) {
+        $C.TxtAvisMoyenne.Text = '-'
+        $C.TxtAvisEtoiles.Text = Format-Etoiles 0
+        $C.TxtAvisNombre.Text = 'Aucun avis pour l''instant'
+    } else {
+        $C.TxtAvisMoyenne.Text = ([double]$Donnees.moyenne).ToString('0.0', [Globalization.CultureInfo]'fr-FR')
+        $C.TxtAvisEtoiles.Text = Format-Etoiles ([double]$Donnees.moyenne)
+        $C.TxtAvisNombre.Text = if ($n -eq 1) { '1 avis' } else { "$n avis" }
+    }
+    # Formulaire : seulement pour les membres connectés ; leur avis existant est prérempli (modifiable)
+    $s = Get-SessionDiscord
+    $mien = if ($s) { @($Donnees.avis) | Where-Object { $_ -and [string]$_.uid -eq $s.Id } | Select-Object -First 1 } else { $null }
+    $peut = [bool]$s -and $Script:Membre
+    foreach ($el in $C.EtoilesAvis, $C.TxtAvisTexte, $C.BtnAvisPublier) { $el.IsEnabled = $peut }
+    $C.TxtAvisInfo.Visibility = if ($peut) { 'Collapsed' } else { 'Visible' }
+    $C.TxtAvisInfo.Text = if (-not $s) { 'Connecte-toi avec Discord pour donner ton avis.' } else { 'Les avis sont réservés aux membres du serveur Discord 7734.' }
+    $C.TxtAvisFormTitre.Text = if ($mien) { 'Ton avis' } else { 'Donne ton avis' }
+    $C.BtnAvisPublier.Content = if ($mien) { 'Modifier mon avis' } else { 'Publier mon avis' }
+    $C.BtnAvisSupprimer.Visibility = if ($mien) { 'Visible' } else { 'Collapsed' }
+    $Script:NoteChoisie = if ($mien) { [int]$mien.note } else { 0 }
+    $C.TxtAvisTexte.Text = if ($mien) { [string]$mien.texte } else { '' }
+    Update-EtoilesAvis
+    $C.ListeAvis.Children.Clear()
+    foreach ($a in @($Donnees.avis | Where-Object { $_ } | Select-Object -First 30)) { $null = $C.ListeAvis.Children.Add((New-CarteAvis $a)) }
+}
+
+function Send-Avis([string]$Methode) {
+    $C = $Script:C
+    if (-not $Script:AvisPack) { return }
+    if ($Methode -eq 'POST' -and $Script:NoteChoisie -lt 1) { $null = Show-Alerte 'Choisis une note' 'Clique sur les étoiles pour noter le pack de 1 à 5.'; return }
+    $corps = if ($Methode -eq 'POST') { @{ note = $Script:NoteChoisie; texte = $C.TxtAvisTexte.Text.Trim() } } else { $null }
+    try {
+        $r = Invoke-ServeurRequete $Methode ('/avis?pack=' + [Uri]::EscapeDataString($Script:AvisPack)) $corps
+    } catch { $null = Show-Alerte 'Avis non envoyé' 'Le serveur ne répond pas. Réessaie dans un moment.'; return }
+    switch ($r.Statut) {
+        200 { Show-ResultatAvis $r.Donnees }
+        401 { Disconnect-Discord; Update-ListePacks; $null = Show-Alerte 'Reconnexion nécessaire' 'Ta session a expiré : reconnecte-toi avec Discord.' }
+        403 { $Script:Membre = $false; Update-CarteCompte; $null = Show-Alerte 'Réservé aux membres' 'Les avis sont réservés aux membres du serveur Discord 7734.' }
+        default { $null = Show-Alerte 'Avis non envoyé' 'Le serveur a refusé cet avis. Réessaie dans un moment.' }
+    }
 }
 
 # ---- Page import
@@ -2884,15 +3314,15 @@ function Select-FichierMaj([string]$Chemin) {
         $C.ZoneQuantV.Visibility = 'Visible'
         $C.BtnInstallerMaj.Content = 'Installer QuantV'
         $C.TxtNoteImport.Text = if ($Script:CheminFiveM -and (Test-EnbPlugins $Script:CheminFiveM)) {
-            'ENB du pack détecté : il est conservé. Seule la partie QuantV (ReShade, addon, shaders, .rpf) est mise à jour, avec vos options. Annulable depuis Sauvegardes.'
+            'ENB du pack détecté : il est conservé. Seule la partie QuantV (ReShade, addon, shaders, .rpf) est mise à jour, avec vos options. Annulable depuis Backup.'
         } else {
-            'Procédure officielle QuantV : l''ancien ReShade (d3d11.dll, dxgi.dll) est mis de côté, puis Part1 et Part2 sont installés avec vos options. Annulable depuis Sauvegardes.'
+            'Procédure officielle QuantV : l''ancien ReShade (d3d11.dll, dxgi.dll) est mis de côté, puis Part1 et Part2 sont installés avec vos options. Annulable depuis Backup.'
         }
     } else {
         $C.TxtDepotSous.Text = "$taille  ·  prêt à installer"
         $C.ZoneQuantV.Visibility = 'Collapsed'
         $C.BtnInstallerMaj.Content = 'Installer'
-        $C.TxtNoteImport.Text = 'La mise à jour s''installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l''annuler à tout moment depuis Sauvegardes.'
+        $C.TxtNoteImport.Text = 'La mise à jour s''installe par-dessus ce qui est déjà en place. Les fichiers remplacés sont sauvegardés : vous pouvez l''annuler à tout moment depuis Backup.'
     }
 }
 
@@ -3219,7 +3649,6 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         $Script:NomOperation = $null
         if ($Bouton) { $Bouton.Content = $ancien }
         $C.CarteProgression.Visibility = 'Collapsed'
-        $C.CarteInstalle.Visibility = 'Visible'
         Update-Installe
         Update-EtatsPacks
         foreach ($p in 'PageReglages', 'PageCache', 'PageSauvegardes') {
@@ -3440,27 +3869,136 @@ function Update-Compteur {
     $C.CptS.Text = '{0:00}' -f $reste.Seconds
 }
 
+# ---- Design Cinéma : affiches des packs (carrousel de l'accueil, page « Packs ») et pack mis en avant
+
+function Get-ImageScene($Pack) {
+    # Grande image d'un pack : première capture en jeu, sinon sa couverture
+    foreach ($u in @($Pack.galerie | Where-Object { $_ })) { $ch = Get-ImageApercu ([string]$u); if ($ch) { return $ch } }
+    if ($Pack.image) { $ch = Get-ImageApercu ([string]$Pack.image); if ($ch) { return $ch } }
+    return $Script:FichierLogo
+}
+
+function Get-BadgeAffiche($Pack, $Couches) {
+    if ($Pack.perso) { return 'PERSO' }
+    if ((Get-EtatPack $Pack $Couches) -eq 'ajour') { return 'Installé' }
+    $une = Get-PackALaUne
+    if ($une -and $une.nom -eq $Pack.nom) { return 'Pack du mois' }
+    return (Split-NomPack ([string]$Pack.nom)).Etiquette
+}
+
+function New-Affiche($Pack, [int]$Index, [double]$Largeur, [double]$Hauteur, [bool]$Choisie, $Couches) {
+    $bloc = New-Object Windows.Controls.StackPanel
+    $bloc.Width = $Largeur
+    $bloc.Margin = New-Object Windows.Thickness(0, 0, 22, 22)
+    $bloc.Cursor = 'Hand'
+    $bloc.Tag = $Index
+    $affiche = New-Object Windows.Controls.Border
+    $affiche.Height = $Hauteur
+    $affiche.CornerRadius = New-Object Windows.CornerRadius(18)
+    $affiche.BorderThickness = New-Object Windows.Thickness(3)
+    $affiche.BorderBrush = if ($Choisie) { [Windows.Media.Brushes]::White } else { New-PinceauFige '#1FFFFFFF' }
+    $ch = if ($Pack.image) { Get-ImageApercu ([string]$Pack.image) } else { $null }
+    if (-not $ch) { $ch = $Script:FichierLogo }
+    $img = New-ImageBrush $ch 420
+    if ($img) { $affiche.Background = $img }
+    $badge = Get-BadgeAffiche $Pack $Couches
+    if ($badge) {
+        $pastille = New-Object Windows.Controls.Border
+        $pastille.Style = $Script:Fenetre.FindResource('VerreFort')
+        $pastille.Effect = $null
+        $pastille.CornerRadius = New-Object Windows.CornerRadius(9)
+        $pastille.Padding = New-Object Windows.Thickness(9, 3, 9, 4)
+        $pastille.HorizontalAlignment = 'Left'; $pastille.VerticalAlignment = 'Bottom'
+        $pastille.Margin = New-Object Windows.Thickness(10)
+        $tb = New-Object Windows.Controls.TextBlock
+        $tb.Text = $badge; $tb.FontSize = 11.5; $tb.FontWeight = 'Bold'
+        $tb.Foreground = New-PinceauFige $(if ($badge -eq 'PERSO') { '#8EB4FF' } elseif ($badge -eq 'Installé' -or $badge -eq 'Pack du mois') { '#FFFFFF' } else { '#FFB340' })
+        $pastille.Child = $tb
+        $affiche.Child = $pastille
+    }
+    $nom = New-Object Windows.Controls.TextBlock
+    $nom.Text = (Split-NomPack ([string]$Pack.nom)).Nom
+    $nom.FontSize = 15; $nom.FontWeight = 'SemiBold'; $nom.Foreground = [Windows.Media.Brushes]::White
+    $nom.TextTrimming = 'CharacterEllipsis'; $nom.Margin = New-Object Windows.Thickness(4, 10, 0, 0)
+    $sous = New-Object Windows.Controls.TextBlock
+    $sous.Text = @(@("Version $($Pack.version)", [string]$Pack.taille) | Where-Object { $_ -and $_ -ne 'Version ' }) -join '  ·  '
+    $sous.FontSize = 12.5; $sous.Foreground = New-PinceauFige '#98989F'; $sous.Margin = New-Object Windows.Thickness(4, 2, 0, 0)
+    foreach ($el in $affiche, $nom, $sous) { $null = $bloc.Children.Add($el) }
+    return $bloc
+}
+
+function Update-Affiches {
+    # Carrousel de l'accueil + grille de la page « Packs » (mêmes affiches, tailles différentes)
+    $C = $Script:C
+    if (-not $C.RailPacks) { return }
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    $C.RailPacks.Children.Clear(); $C.CataloguePacks.Children.Clear()
+    for ($i = 0; $i -lt $Script:Packs.Count; $i++) {
+        $r = New-Affiche $Script:Packs[$i] $i 200 250 ($i -eq $Script:Vedette) $couches
+        $r.Add_MouseLeftButtonUp({ param($s, $e) $n = [int]$s.Tag; if ($Script:Vedette -eq $n) { $Script:C.ListePacks.SelectedIndex = $n } else { Set-Vedette $n } })
+        $null = $C.RailPacks.Children.Add($r)
+        $g = New-Affiche $Script:Packs[$i] $i 236 296 $false $couches
+        $g.Add_MouseLeftButtonUp({ param($s, $e) $Script:C.ListePacks.SelectedIndex = [int]$s.Tag })
+        $null = $C.CataloguePacks.Children.Add($g)
+    }
+}
+
+function Set-Vedette([int]$Index) {
+    # Pack mis en avant en grand sur l'accueil (le pack du mois au départ, puis celui choisi dans le carrousel)
+    $C = $Script:C
+    if ($Index -lt 0 -or $Index -ge $Script:Packs.Count) { return }
+    $Script:Vedette = $Index
+    $p = $Script:Packs[$Index]
+    $une = Get-PackALaUne
+    $C.TxtMoisBadge.Text = if ($p.perso) { 'PACK PERSO  ·  RIEN QUE POUR TOI' }
+                           elseif ($une -and $une.nom -eq $p.nom) { ($(if ($Script:Config.a_la_une.libelle) { [string]$Script:Config.a_la_une.libelle } else { 'Pack du mois' })).ToUpper() }
+                           else { 'PACK GRAPHIQUE FIVEM' }
+    $C.TxtMoisNom.Text = (Split-NomPack ([string]$p.nom)).Nom
+    $C.TxtMoisDesc.Text = [string]$p.description
+    $Script:MetaVedette = @(@($(if ($p.version) { "Version $($p.version)" }), [string]$p.taille, $(switch ([string]$p.performance) { 'leger' { 'Léger en FPS' } 'moyen' { 'Moyen en FPS' } 'lourd' { 'Lourd en FPS' } })) | Where-Object { $_ }) -join '  ·  '
+    $C.TxtMoisMeta.Text = $Script:MetaVedette
+    $img = New-ImageBrush (Get-ImageScene $p) 1600
+    if ($img) { $C.MoisFond.Background = $img }
+    $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
+    $C.BtnMoisInstaller.Content = switch ($etat) { 'ajour' { 'Installé  ✓' } 'maj' { 'Mettre à jour' } default { 'Installer' } }
+    if ($etat -eq 'ajour') { $C.BtnMoisInstaller.Background = New-PinceauFige '#3A3A3C' }
+    else { $C.BtnMoisInstaller.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'Accent') }
+    $C.TagMembres.Visibility = if ($p.perso -or -not $Script:Config.serveur) { 'Collapsed' } else { 'Visible' }
+    Set-Accent (Get-CouleurPack $p)
+    Update-Affiches
+    Start-Apparition $C.GrilleMois
+    # Note des membres, lue en arrière-plan
+    if ($Script:Config.serveur -and $p.id -and -not $p.perso) {
+        $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['User-Agent'] = '7734-PacksGFX'
+        $Script:TacheVedette = @{ Index = $Index; Tache = $wc.DownloadStringTaskAsync(([string]$Script:Config.serveur).TrimEnd('/') + '/avis?pack=' + [Uri]::EscapeDataString([string]$p.id)) }
+        if (-not $Script:MinuteurVedette) {
+            $Script:MinuteurVedette = New-Object Windows.Threading.DispatcherTimer
+            $Script:MinuteurVedette.Interval = [TimeSpan]::FromMilliseconds(150)
+            $Script:MinuteurVedette.Add_Tick({
+                $t = $Script:TacheVedette
+                if (-not $t -or -not $t.Tache.IsCompleted) { return }
+                $Script:TacheVedette = $null; $Script:MinuteurVedette.Stop()
+                if ($t.Index -ne $Script:Vedette -or $t.Tache.Status -ne 'RanToCompletion') { return }
+                try {
+                    $d = $t.Tache.Result | ConvertFrom-Json
+                    if ([int]$d.nombre -gt 0) {
+                        $note = ([double]$d.moyenne).ToString('0.0', [Globalization.CultureInfo]'fr-FR')
+                        $Script:C.TxtMoisMeta.Text = "$(Format-Etoiles ([double]$d.moyenne))  $note  ·  $($d.nombre) avis  ·  $($Script:MetaVedette)"
+                    }
+                } catch { }
+            })
+        }
+        $Script:MinuteurVedette.Start()
+    }
+}
+
 function Update-PageAccueil {
     $C = $Script:C
     $cfg = $Script:Config
     $p = Get-PackALaUne
-    if ($p) {
-        $badge = if ($cfg.a_la_une.libelle) { [string]$cfg.a_la_une.libelle } else { 'Pack du mois' }
-        $C.TxtAccueilTitre.Text = $badge
-        $C.TxtMoisBadge.Text = $badge.ToUpper()
-        $C.TxtMoisNom.Text = [string]$p.nom
-        $C.TxtMoisDesc.Text = [string]$p.description
-        $chemin = if ($p.image) { Get-ImageApercu ([string]$p.image) } else { $null }
-        if (-not $chemin) { $chemin = $Script:FichierLogo }
-        $C.MoisFond.Background = New-ImageBrush $chemin 300
-        $b = New-ImageBrush $chemin 600; if ($b) { $b.Stretch = 'Uniform' }
-        $C.MoisCouverture.Background = $b
-        $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
-        $C.BtnMoisInstaller.Content = switch ($etat) { 'ajour' { 'Installé  ✓' } 'maj' { 'Mettre à jour' } default { 'Installer' } }
-        if ($etat -eq 'ajour') { $C.BtnMoisInstaller.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
-        else { $C.BtnMoisInstaller.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'Accent') }
-        Set-Accent (Get-CouleurPack $p)
-    }
+    if ($p) { $C.TxtAccueilTitre.Text = if ($cfg.a_la_une.libelle) { [string]$cfg.a_la_une.libelle } else { 'Pack du mois' } }
+    if ($null -eq $Script:Vedette -or $Script:Vedette -ge $Script:Packs.Count) { $Script:Vedette = if ($p) { [array]::IndexOf($Script:Packs, $p) } else { 0 } }
+    if ($Script:Packs.Count -gt 0) { Set-Vedette ([int]$Script:Vedette) }
 
     # Prochain pack
     $pr = $cfg.prochain_pack
@@ -3676,7 +4214,7 @@ function Show-ResultatsSondage($Sondage, [string]$MonVote) {
 function Update-PageCommu {
     $C = $Script:C
     $cfg = $Script:Config
-    $C.BtnDiscord.Visibility = if ($cfg.discord) { 'Visible' } else { 'Collapsed' }
+    $C.BtnDiscord.Visibility = 'Collapsed'   # pas d'invitation au serveur Discord depuis l'appli
 
     # Sondage
     if (Test-SondageActif) {
@@ -3729,7 +4267,7 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
             # Déjà installé et à jour : on évite de re-télécharger plusieurs Go pour rien
             if (-not (Show-Alerte "« $($p.nom) » est déjà installé" "Ce pack est installé et à jour : inutile de le re-télécharger$taille. Réinstallez-le seulement s'il ne fonctionne plus correctement." $true 'Réinstaller quand même')) { return }
         }
-        $propre = ($C.ChkPropre.Visibility -eq 'Visible') -and ($C.LignePropre.Visibility -eq 'Visible') -and [bool]$C.ChkPropre.IsChecked
+        $propre = $true   # installation propre obligatoire : anciens mods, ReShade et ENB toujours mis de côté
         if ($etat -eq 'maj') {
             $titre = "Mettre à jour « $($p.nom) » ?"
             $msg = "La nouvelle version$taille est téléchargée, puis remplace l'ancienne. Votre installation actuelle reste en place jusqu'à la fin du téléchargement."
@@ -3737,15 +4275,15 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
         } else {
             $titre = "Installer « $($p.nom) » ?"
             $msg = if ($propre) {
-                'Installation propre : vos anciens mods, ReShade et ENB seront mis de côté (pas supprimés), puis le pack sera installé. Tout reste restaurable depuis Sauvegardes.'
+                'Installation propre : vos anciens mods, ReShade et ENB seront mis de côté (pas supprimés), puis le pack sera installé. Tout reste restaurable depuis Backup.'
             } else {
-                'Le pack installé par l''application sera remplacé. Vos autres fichiers restent en place et tout reste restaurable depuis Sauvegardes.'
+                'Le pack installé par l''application sera remplacé. Vos autres fichiers restent en place et tout reste restaurable depuis Backup.'
             }
             $bouton = 'Installer'
         }
         if ($etat -ne 'ajour' -and -not (Show-Alerte $titre $msg $true $bouton)) { return }
     } else {
-        $propre = ($C.ChkPropre.Visibility -eq 'Visible') -and [bool]$C.ChkPropre.IsChecked
+        $propre = $true
     }
 
     if (-not $Script:Occupe) {
@@ -3757,7 +4295,7 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
     Invoke-Operation $C.BtnInstaller $libelle {
         Install-Pack $Script:PackEnCours $Script:CheminFiveM $Script:PropreEnCours
         Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
-        $null = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. Lancez FiveM pour en profiter. En cas de souci, passez par Sauvegardes."
+        $null = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. Lancez FiveM pour en profiter. En cas de souci, passez par Backup."
     }
 }
 
@@ -3770,6 +4308,7 @@ function Update-EtatsPacks {
         $el.Sous = $el.Base + $(switch (Get-EtatPack $Script:Packs[$i] $couches) { 'ajour' { '  ·  Installé ✓' } 'maj' { '  ·  Mise à jour' } default { '' } })
     }
     $Script:C.ListePacks.Items.Refresh()
+    Update-Affiches   # affiches du carrousel et de la page « Packs » (badge Installé, etc.)
 }
 
 function Invoke-VerifMajPacks {
@@ -4012,7 +4551,7 @@ function Start-DecoNoel {
     $aleat = New-Object Random
     # Taille de la zone de contenu (taille de référence si la mise en page n'est pas encore faite)
     $l = $C.Neige.ActualWidth; $h = $C.Neige.ActualHeight
-    if ($l -le 0 -or $h -le 0) { $l = $Script:LargeurRef - 270; $h = $Script:HauteurRef }
+    if ($l -le 0 -or $h -le 0) { $l = $Script:LargeurRef; $h = $Script:HauteurRef }
     $couleurs = '#FF453A', '#FFD60A', '#30D158', '#64D2FF', '#FF9F0A', '#BF5AF2'
     $blanc = New-Pinceau '#FFFFFF'
 
@@ -4067,7 +4606,7 @@ function Start-DecoNoel {
             $fig.Segments.Add((New-Object Windows.Media.QuadraticBezierSegment((New-Object Windows.Point(($x + $pas / 2), $bosse)), (New-Object Windows.Point(($x + $pas), ($y0 + $aleat.NextDouble() * 6))), $true)))
             $x += $pas
         }
-        $fig.Segments.Add((New-Object Windows.Media.LineSegment((New-Object Windows.Point($l, 70)), $true)))
+        $fig.Segments.Add((New-Object Windows.Media.LineSegment((New-Object Windows.Point($x, 70)), $true)))   # jusqu'au bout de la dernière bosse (la zone est découpée au bord)
         $geo = New-Object Windows.Media.PathGeometry
         $geo.Figures.Add($fig)
         $tas = New-Object Windows.Shapes.Path
@@ -4249,6 +4788,78 @@ function Set-TailleFenetre($Format) {
     $f.Left = $wa.Left / $d + ($wa.Width / $d - $f.Width) / 2
     $f.Top = [Math]::Max($wa.Top / $d, $wa.Top / $d + ($wa.Height / $d - $f.Height) / 2)
 }
+# ---- Écran d'accueil (premier lancement) : connexion Discord obligatoire, puis dossiers FiveM et GTA V
+
+function Get-EtapeAccueil {
+    if ($Script:Config.serveur -and -not (Get-SessionDiscord)) { return 'discord' }
+    $p = Get-Parametres
+    if (-not ($p -and $p.dossiers_ok) -or -not $Script:CheminFiveM -or -not (Find-CheminGta $Script:CheminFiveM)) { return 'dossiers' }
+    return $null
+}
+
+function Set-EtatDossier($Icone, $Texte, [string]$Chemin, [string]$Absent) {
+    if ($Chemin) {
+        $Icone.Text = [string][char]0xE73E; $Icone.Foreground = New-PinceauFige '#30D158'
+        $Texte.Text = $Chemin
+    } else {
+        $Icone.Text = [string][char]0xE7BA; $Icone.Foreground = New-PinceauFige '#FF9F0A'
+        $Texte.Text = $Absent
+    }
+}
+
+function Show-Bienvenue([string]$Etape) {
+    $C = $Script:C
+    $Script:EtapeBienvenue = $Etape
+    $C.Bienvenue.Visibility = 'Visible'
+    if (-not $Script:LogoBienvenue) { $Script:LogoBienvenue = New-ImageBrush $Script:FichierLogo 200 }
+    if ($Script:LogoBienvenue) { $C.BienvenueLogo.Background = $Script:LogoBienvenue }
+    $avecDiscord = [bool]$Script:Config.serveur
+    if ($Etape -eq 'discord') {
+        $C.BienvenueEtape.Text = 'ÉTAPE 1 SUR 2'
+        $C.BienvenueTitre.Text = 'Bienvenue sur 7734'
+        $C.BienvenueTexte.Text = 'Connecte-toi avec ton compte Discord pour accéder à mes packs graphiques FiveM. Ils sont gratuits pour les membres du serveur Discord 7734.'
+        $C.EtapeDiscord.Visibility = 'Visible'; $C.EtapeDossiers.Visibility = 'Collapsed'
+        if ($Script:AttenteDiscord) {
+            $C.TxtBtnBienvenue.Text = 'Annuler'
+            $C.TxtBienvenueStatut.Text = 'Termine la connexion dans ton navigateur, puis reviens ici.'
+        } else {
+            $C.TxtBtnBienvenue.Text = 'Se connecter avec Discord'
+            $C.TxtBienvenueStatut.Text = 'Ton navigateur va s''ouvrir sur Discord. 7734 ne voit que ton pseudo, ta photo et ton appartenance au serveur.'
+        }
+        return
+    }
+    $s = Get-SessionDiscord
+    $C.BienvenueEtape.Text = if ($avecDiscord) { 'ÉTAPE 2 SUR 2' } else { 'PREMIER LANCEMENT' }
+    $C.BienvenueTitre.Text = if ($s -and $s.Nom) { "Salut $($s.Nom) !" } else { 'Tes dossiers de jeu' }
+    $C.BienvenueTexte.Text = '7734 a cherché FiveM et GTA V sur ton PC. Vérifie les dossiers, ou choisis-les toi-même s''ils sont introuvables.'
+    $C.EtapeDiscord.Visibility = 'Collapsed'; $C.EtapeDossiers.Visibility = 'Visible'
+    $gta = Find-CheminGta $Script:CheminFiveM
+    Set-EtatDossier $C.TxtEtatFiveM $C.TxtBienvenueFiveM $Script:CheminFiveM 'Introuvable : choisis le dossier FiveM.app'
+    Set-EtatDossier $C.TxtEtatGta $C.TxtBienvenueGta $gta 'Introuvable : choisis le dossier qui contient GTA5.exe'
+    $C.BtnBienvenueContinuer.IsEnabled = [bool]$Script:CheminFiveM -and [bool]$gta
+}
+
+function Select-DossierFiveM {
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Sélectionnez le dossier FiveM.app (clic droit sur FiveM > Ouvrir l''emplacement du fichier)'
+    if ($Script:CheminFiveM) { $dlg.SelectedPath = $Script:CheminFiveM }
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $p = Resolve-CheminFiveM $dlg.SelectedPath
+    if ($p) { $Script:CheminFiveM = $p; Save-Parametres $p; Update-Installe; Update-EtatsPacks }
+    else { $null = Show-Alerte 'Dossier invalide' 'Ce dossier ne ressemble pas à FiveM.app (il ne contient pas de dossier « citizen »).' }
+}
+
+function Select-DossierGta {
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Sélectionnez le dossier de GTA V (celui qui contient GTA5.exe)'
+    $actuel = Find-CheminGta $Script:CheminFiveM
+    if ($actuel) { $dlg.SelectedPath = $actuel }
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $p = Resolve-CheminGta $dlg.SelectedPath
+    if ($p) { Set-Parametre 'chemin_gta' $p; Update-Installe }
+    else { $null = Show-Alerte 'Dossier invalide' 'Ce dossier ne contient pas GTA5.exe. Choisis le dossier d''installation de GTA V.' }
+}
+
 function Start-Interface {
     # Format de l'écran avant tout chargement d'image : les images sont décodées à la bonne finesse (nettes en 4K)
     $forcee = if ($CaptureEcran -match '^\d+$') { [int]$CaptureEcran } else { 0 }
@@ -4291,7 +4902,7 @@ function Start-Interface {
     }
 
     $Script:C = @{}
-    $noms = 'RondCompte', 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCopierId', 'BtnCompte', 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'TxtMoisMeta', 'TagMembres', 'RailPacks', 'DefileRail', 'PageCatalogue', 'CataloguePacks', 'BtnAvantApres', 'BarreOutils', 'ZoneAvis', 'TxtAvisMoyenne', 'TxtAvisEtoiles', 'TxtAvisNombre', 'TxtAvisFormTitre', 'EtoilesAvis', 'TxtAvisTexte', 'BtnAvisSupprimer', 'BtnAvisPublier', 'TxtAvisInfo', 'ListeAvis', 'TxtCheminGta', 'BtnOuvrirGta', 'BtnParcourirGta', 'Bienvenue', 'BienvenueLogo', 'BienvenueEtape', 'BienvenueTitre', 'BienvenueTexte', 'EtapeDiscord', 'BtnBienvenueDiscord', 'TxtBtnBienvenue', 'TxtBienvenueStatut', 'EtapeDossiers', 'TxtEtatFiveM', 'TxtBienvenueFiveM', 'BtnBienvenueFiveM', 'TxtEtatGta', 'TxtBienvenueGta', 'BtnBienvenueGta', 'BtnBienvenueContinuer', 'RondCompte', 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCopierId', 'BtnCompte', 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
@@ -4343,14 +4954,17 @@ function Start-Interface {
     $C.GalPrec.Add_Click({ Set-ImageGalerie ($Script:IndexGalerie - 1) })
     $C.GalSuiv.Add_Click({ Set-ImageGalerie ($Script:IndexGalerie + 1) })
     # À la une
-    $C.BtnMoisVoir.Add_Click({ $p = Get-PackALaUne; if ($p) { $Script:C.ListePacks.SelectedIndex = [array]::IndexOf($Script:Packs, $p) } })
+    $C.BtnMoisVoir.Add_Click({ $i = [int]$Script:Vedette; if ($i -ge 0 -and $i -lt $Script:Packs.Count) { $Script:C.ListePacks.SelectedIndex = $i } })
     $C.BtnMoisInstaller.Add_Click({
-        $p = Get-PackALaUne
-        if (-not $p) { return }
-        $i = [array]::IndexOf($Script:Packs, $p)
+        # Installe le pack mis en avant (choisi dans le carrousel)
+        $i = [int]$Script:Vedette
+        if ($i -lt 0 -or $i -ge $Script:Packs.Count) { return }
         $Script:C.ListePacks.SelectedIndex = $i
         Start-InstallPack $i $false
     })
+    # Molette sur le carrousel : fait défiler la page (le carrousel est horizontal)
+    $C.DefileRail.Add_PreviewMouseWheel({ param($s, $e) $e.Handled = $true; $pa = $Script:C.PageAccueil; $pa.ScrollToVerticalOffset($pa.VerticalOffset - $e.Delta) })
+    $C.BtnAvantApres.Add_Click({ $Script:C.ZoneComparateur.BringIntoView() })
     $C.BtnVoirCommu.Add_Click({ Select-Outil 'PageCommu' })
     $C.CarteDerniereActu.Add_MouseLeftButtonUp({ Select-Outil 'PageCommu' })
 
@@ -4421,10 +5035,12 @@ function Start-Interface {
     if ($Script:Config.serveur -and (Get-SessionDiscord)) { try { $null = Update-PacksPerso } catch { } }
     Update-ListePacks
     $Script:Outils = @(
-        [pscustomobject]@{ Nom = 'QuantV update';           Icone = [string][char]0xE898; Page = 'PageImport';      Badge = [Windows.Visibility]::Collapsed },
-        [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages';    Badge = [Windows.Visibility]::Collapsed },
-        [pscustomobject]@{ Nom = 'Nettoyage du cache';      Icone = [string][char]0xE74D; Page = 'PageCache';       Badge = [Windows.Visibility]::Collapsed },
-        [pscustomobject]@{ Nom = 'Sauvegardes';             Icone = [string][char]0xE81C; Page = 'PageSauvegardes'; Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Accueil';                 Icone = [string][char]0xE80F; Page = 'PageAccueil';     Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Packs';                   Icone = [string][char]0xE8F1; Page = 'PageCatalogue';   Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'QuantV';                  Icone = [string][char]0xE898; Page = 'PageImport';      Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Graphismes';              Icone = [string][char]0xE713; Page = 'PageReglages';    Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Cache';                   Icone = [string][char]0xE74D; Page = 'PageCache';       Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Backup';                  Icone = [string][char]0xE81C; Page = 'PageSauvegardes'; Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Communauté';              Icone = [string][char]0xE716; Page = 'PageCommu';       Badge = [Windows.Visibility]::Collapsed }
     )
     $C.ListeOutils.ItemsSource = $Script:Outils
@@ -4459,14 +5075,17 @@ function Start-Interface {
     $C.ListePacks.Add_SelectionChanged({
         $i = $Script:C.ListePacks.SelectedIndex
         if ($i -lt 0) { return }
-        $Script:C.ListeOutils.SelectedIndex = -1
+        # Page d'un pack : l'onglet « Packs » reste allumé dans la barre (sans changer de page)
+        $Script:NavSilencieux = $true
+        $Script:C.ListeOutils.SelectedIndex = [array]::IndexOf(@($Script:Outils | ForEach-Object { $_.Page }), 'PageCatalogue')
+        $Script:NavSilencieux = $false
         $Script:C.ListeAccueil.SelectedIndex = -1
         Show-Page 'PagePack'
         Show-Pack $i
     })
     $C.ListeOutils.Add_SelectionChanged({
         $i = $Script:C.ListeOutils.SelectedIndex
-        if ($i -lt 0) { return }
+        if ($i -lt 0 -or $Script:NavSilencieux) { return }
         $Script:C.ListePacks.SelectedIndex = -1
         $Script:C.ListeAccueil.SelectedIndex = -1
         Show-Page $Script:Outils[$i].Page
@@ -4481,15 +5100,24 @@ function Start-Interface {
 
     # ---- Page pack
     $C.BtnOuvrir.Add_Click({ if ($Script:CheminFiveM) { Start-Process explorer.exe $Script:CheminFiveM } })
-    $C.BtnParcourir.Add_Click({
-        $dlg = New-Object Windows.Forms.FolderBrowserDialog
-        $dlg.Description = 'Sélectionnez le dossier FiveM.app (clic droit sur FiveM > Ouvrir l''emplacement du fichier)'
-        if ($Script:CheminFiveM) { $dlg.SelectedPath = $Script:CheminFiveM }
-        if ($dlg.ShowDialog() -eq 'OK') {
-            $p = Resolve-CheminFiveM $dlg.SelectedPath
-            if ($p) { $Script:CheminFiveM = $p; Save-Parametres $p; Update-Installe }
-            else { $null = Show-Alerte 'Dossier invalide' 'Ce dossier ne ressemble pas à FiveM.app (il ne contient pas de dossier « citizen »).' }
-        }
+    $C.BtnParcourir.Add_Click({ Select-DossierFiveM })
+    $C.BtnParcourirGta.Add_Click({ Select-DossierGta })
+    $C.BtnOuvrirGta.Add_Click({ $g = Find-CheminGta $Script:CheminFiveM; if ($g) { Start-Process explorer.exe $g } })
+
+    # ---- Avis
+    $C.BtnAvisPublier.Add_Click({ Send-Avis 'POST' })
+    $C.BtnAvisSupprimer.Add_Click({ if (Show-Alerte 'Supprimer ton avis ?' 'Ton avis et ta note disparaîtront de ce pack.' $true 'Supprimer') { Send-Avis 'DELETE' } })
+
+    # ---- Écran d'accueil
+    $C.BtnBienvenueDiscord.Add_Click({ if ($Script:AttenteDiscord) { Stop-ConnexionDiscord } else { Start-ConnexionDiscord } })
+    $C.BtnBienvenueFiveM.Add_Click({ Select-DossierFiveM; Show-Bienvenue 'dossiers' })
+    $C.BtnBienvenueGta.Add_Click({ Select-DossierGta; Show-Bienvenue 'dossiers' })
+    $C.BtnBienvenueContinuer.Add_Click({
+        Set-Parametre 'dossiers_ok' $true
+        $Script:EtapeBienvenue = $null
+        $Script:C.Bienvenue.Visibility = 'Collapsed'
+        Update-Installe; Update-EtatsPacks
+        if ($Script:IndexPack -ge 0) { Show-Avis $Script:Packs[$Script:IndexPack] }
     })
     $C.BtnInstaller.Add_Click({ Start-InstallPack $Script:IndexPack $false })
 
@@ -4520,13 +5148,13 @@ function Start-Interface {
             if ($choix.Options.Count -gt 0) { $resume += ' + {0} option{1}' -f $choix.Options.Count, $(if ($choix.Options.Count -gt 1) { 's' } else { '' }) }
             if ($choix.Preset) { $resume += ' + preset' }
             $detailEnb = if (Test-EnbPlugins $Script:CheminFiveM) { ' L''ENB de votre pack est conservé.' } else { '' }
-            if (-not (Show-Alerte "Installer « $nom » ?" "$resume. L'ancien ReShade est mis de côté (pas supprimé) et tout reste annulable depuis Sauvegardes.$detailEnb" $true 'Installer')) { return }
+            if (-not (Show-Alerte "Installer « $nom » ?" "$resume. L'ancien ReShade est mis de côté (pas supprimé) et tout reste annulable depuis Backup.$detailEnb" $true 'Installer')) { return }
             Invoke-Operation $Script:C.BtnInstallerMaj 'Installation…' {
                 Install-QuantV $f $Script:CheminFiveM $choix
                 Set-Progression 100 'QuantV installé.'
                 Reset-PageImport
                 if (Test-ReShadeAutorise $Script:CheminFiveM) {
-                    $null = Show-Alerte 'QuantV est installé' 'Lancez FiveM pour en profiter. Le menu ReShade s''ouvre avec la touche Début (Home). En cas de souci, annulez depuis Sauvegardes.'
+                    $null = Show-Alerte 'QuantV est installé' 'Lancez FiveM pour en profiter. Le menu ReShade s''ouvre avec la touche Début (Home). En cas de souci, annulez depuis Backup.'
                 } else {
                     $null = Show-Alerte 'Dernière étape : autoriser ReShade' 'Lancez FiveM et appuyez sur F8 au menu principal. Copiez le code à la fin de l''erreur rouge « Blocked load ». Fermez FiveM et ajoutez dans FiveM.app\CitizenFX.ini, sous [Addons] : ReShade5=ID:VOTRE_CODE acknowledged that ReShade 5.x has a bug that will lead to game crashes'
                 }
@@ -4537,7 +5165,7 @@ function Start-Interface {
                 Install-MiseAJour $f $Script:CheminFiveM
                 Set-Progression 100 'Mise à jour installée.'
                 Reset-PageImport
-                $null = Show-Alerte 'Mise à jour installée' 'Lancez FiveM pour en profiter. En cas de souci, annulez-la depuis Sauvegardes.'
+                $null = Show-Alerte 'Mise à jour installée' 'Lancez FiveM pour en profiter. En cas de souci, annulez-la depuis Backup.'
             }
         }
     })
@@ -4583,7 +5211,9 @@ function Start-Interface {
             $persoAffiche = $Script:IndexPack -ge 0 -and $Script:IndexPack -lt $Script:Packs.Count -and [bool]$Script:Packs[$Script:IndexPack].perso
             Disconnect-Discord
             Update-ListePacks
-            if ($persoAffiche) { $Script:IndexPack = -1; $Script:C.ListeAccueil.SelectedIndex = 0 }
+            if ($persoAffiche) { $Script:IndexPack = -1; Select-Outil 'PageAccueil' }
+            # Connexion obligatoire : retour à l'écran d'accueil
+            if ($Script:Config.serveur) { Show-Bienvenue 'discord' }
             return
         }
         Start-ConnexionDiscord
@@ -4638,7 +5268,7 @@ function Start-Interface {
         for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if ((Get-EtatPack $Script:Packs[$i] $couches) -ne 'absent') { $iInstalle = $i } }
         $C.ListePacks.SelectedIndex = $iInstalle
         # On ouvre sur « À la une » (pack du mois, prochain pack, dernière actu)
-        $C.ListeAccueil.SelectedIndex = 0
+        Select-Outil 'PageAccueil'
     } else { Select-Outil 'PageImport' }
     Update-Installe
     Update-EtatsPacks
@@ -4646,7 +5276,10 @@ function Start-Interface {
 
     # Une fois la fenêtre dessinée : vérification des mises à jour, puis tutoriel au premier lancement
     $param = Get-Parametres
-    $Script:TutoAFaire = -not ($param -and $param.tuto_vu)
+    $Script:TutoAFaire = $false   # plus de tutoriel au premier lancement : l'écran d'accueil le remplace (bouton « ? » pour le revoir)
+    # Écran d'accueil : connexion Discord obligatoire, puis dossiers du jeu (jusqu'à ce que tout soit en place)
+    if (-not $Capture) { $etape = Get-EtapeAccueil; if ($etape) { Show-Bienvenue $etape } }
+    elseif ($CaptureAccueil) { Show-Bienvenue $CaptureAccueil }
     if (-not $Capture) {
         $win.Add_ContentRendered({
             # 1. Nouvelle version de l'application ?  2. Nouvelle version du pack installé ?  3. Tutoriel (premier lancement)
@@ -4660,7 +5293,7 @@ function Start-Interface {
 
     if ($Capture) {
         # Mode capture (vérification visuelle) : rend la fenêtre dans un PNG puis quitte
-        if ($CapturePage -eq 'PageAccueil') { $C.ListeAccueil.SelectedIndex = 0 }
+        if ($CapturePage -eq 'PageAccueil') { Select-Outil 'PageAccueil' }
         elseif ($CapturePage) { Select-Outil $CapturePage }
         if ($CapturePack -ge 0) { $C.ListePacks.SelectedIndex = $CapturePack }
         if ($CaptureFichier) { Select-FichierMaj $CaptureFichier }
