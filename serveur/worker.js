@@ -135,7 +135,7 @@ async function estMembre(env, accessToken) {
 
 async function nouvelleSession(env, utilisateur, membre, refreshToken, exp) {
   return signer({
-    t: 'session', id: String(utilisateur.id), nom: utilisateur.nom, membre: !!membre, verifie: maintenant(),
+    t: 'session', id: String(utilisateur.id), nom: utilisateur.nom, av: utilisateur.av || null, membre: !!membre, verifie: maintenant(),
     rt: refreshToken ? await chiffrer(refreshToken, env.CLE_SESSION) : null,
     exp: exp || maintenant() + DUREE_SESSION,
   }, env.CLE_SESSION);
@@ -173,7 +173,7 @@ async function retour(url, env) {
   const membre = await estMembre(env, jetons.access_token);
 
   // L'appli reçoit un jeton 7734 signé ; le jeton de rafraîchissement Discord y est chiffré (illisible pour l'appli)
-  const jeton = await nouvelleSession(env, { id: u.id, nom: u.global_name || u.username }, membre, jetons.refresh_token);
+  const jeton = await nouvelleSession(env, { id: u.id, nom: u.global_name || u.username, av: u.avatar }, membre, jetons.refresh_token);
   const vers = new URL(`http://127.0.0.1:${state.port}/retour`);
   vers.searchParams.set('jeton', jeton);
   vers.searchParams.set('etat', state.etat);
@@ -193,14 +193,19 @@ async function packsDuJoueur(request, env) {
     const jetons = rt ? await demanderJeton(env, { grant_type: 'refresh_token', refresh_token: rt }) : null;
     if (!jetons || !jetons.access_token) return json({ erreur: 'SESSION_INVALIDE' }, 401);   // accès retiré sur Discord : reconnexion
     membre = await estMembre(env, jetons.access_token);
-    nouveauJeton = await nouvelleSession(env, session, membre, jetons.refresh_token || rt, session.exp);
+    // Profil relu au passage : nom et photo de profil à jour s'ils ont changé sur Discord
+    let profil = session;
+    const moi = await fetch(`${DISCORD_API}/users/@me`, { headers: { Authorization: 'Bearer ' + jetons.access_token } });
+    if (moi.ok) { const u = await moi.json(); profil = { id: session.id, nom: u.global_name || u.username, av: u.avatar }; }
+    nouveauJeton = await nouvelleSession(env, profil, membre, jetons.refresh_token || rt, session.exp);
+    session.nom = profil.nom; session.av = profil.av;
   }
 
   const { packs, liens } = await lireDonnees(env);
   const siens = packs
     .filter(p => Array.isArray(p.proprietaires) && p.proprietaires.map(String).includes(session.id))
     .map(({ proprietaires, ...reste }) => reste);   // la liste des autres propriétaires n'est jamais envoyée
-  const reponse = { utilisateur: { id: session.id, nom: session.nom, membre }, packs: siens, liens: membre ? liens : {} };
+  const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liens : {} };
   if (nouveauJeton) reponse.jeton = nouveauJeton;
   return json(reponse);
 }

@@ -1351,7 +1351,7 @@ function Clear-CacheFiveM([string]$FiveM) {
 
 function Get-SessionDiscord {
     $p = Get-Parametres
-    if ($p -and $p.discord_jeton) { return [pscustomobject]@{ Jeton = [string]$p.discord_jeton; Id = [string]$p.discord_id; Nom = [string]$p.discord_nom } }
+    if ($p -and $p.discord_jeton) { return [pscustomobject]@{ Jeton = [string]$p.discord_jeton; Id = [string]$p.discord_id; Nom = [string]$p.discord_nom; Avatar = [string]$p.discord_avatar } }
     return $null
 }
 
@@ -1384,6 +1384,7 @@ function Update-PacksPerso {
     $Script:PacksPerso = @($d.packs | ForEach-Object { $_ | Add-Member -NotePropertyName perso -NotePropertyValue $true -Force -PassThru })
     $Script:Membre = [bool]$d.utilisateur.membre
     if ($d.utilisateur.nom -and $d.utilisateur.nom -ne $s.Nom) { Set-Parametre 'discord_nom' ([string]$d.utilisateur.nom) }
+    if ([string]$d.utilisateur.avatar -ne $s.Avatar) { Set-Parametre 'discord_avatar' ([string]$d.utilisateur.avatar) }
     # Liens de mes packs : donnés seulement aux membres, jamais écrits dans packs.json
     Clear-LiensServeur
     if ($d.liens) {
@@ -1403,7 +1404,7 @@ function Clear-LiensServeur {
 }
 
 function Disconnect-Discord {
-    foreach ($k in 'discord_jeton', 'discord_id', 'discord_nom') { Set-Parametre $k '' }
+    foreach ($k in 'discord_jeton', 'discord_id', 'discord_nom', 'discord_avatar') { Set-Parametre $k '' }
     $Script:PacksPerso = @()
     $Script:Membre = $false
     Clear-LiensServeur
@@ -1482,6 +1483,19 @@ function Update-CarteCompte {
     } elseif ($s) {
         $C.TxtCompteInitiale.FontFamily = New-Object Windows.Media.FontFamily('Segoe UI')
         $C.TxtCompteInitiale.Text = if ($s.Nom) { $s.Nom.Substring(0, 1).ToUpper() } else { '?' }
+        # Photo de profil Discord (cdn.discordapp.com/avatars/<id>/<avatar>.png), sinon l'initiale sur fond violet
+        $photo = $null
+        if ($s.Avatar -and $s.Avatar -match '^[A-Za-z0-9_]+$' -and $s.Id -match '^\d+$') {
+            $ch = Get-ImageApercu "https://cdn.discordapp.com/avatars/$($s.Id)/$($s.Avatar).png?size=128"
+            if ($ch) { $photo = New-ImageBrush $ch 128 }
+        }
+        if ($photo) {
+            $C.RondCompte.Background = $photo
+            $C.TxtCompteInitiale.Visibility = 'Collapsed'
+        } else {
+            $C.RondCompte.Background = New-PinceauFige '#5865F2'
+            $C.TxtCompteInitiale.Visibility = 'Visible'
+        }
         $C.TxtCompteNom.Text = $s.Nom
         $nb = @($Script:PacksPerso).Count
         $statut = if ($Script:Membre) { 'Membre ✓' } else { 'Pas encore membre' }
@@ -1492,6 +1506,8 @@ function Update-CarteCompte {
     } else {
         $C.TxtCompteInitiale.FontFamily = $Script:Fenetre.FindResource('Icones')
         $C.TxtCompteInitiale.Text = [string][char]0xE77B
+        $C.TxtCompteInitiale.Visibility = 'Visible'
+        $C.RondCompte.Background = New-PinceauFige '#5865F2'
         $C.TxtCompteNom.Text = 'Connexion Discord'
         $C.TxtCompteSous.Text = 'Pour télécharger les packs'
         $C.BtnCompte.Content = 'Connexion'
@@ -1582,6 +1598,7 @@ function Complete-ConnexionDiscord([string]$Jeton) {
         Set-Parametre 'discord_jeton' $Jeton
         Set-Parametre 'discord_id' ([string]$id.id)
         Set-Parametre 'discord_nom' ([string]$id.nom)
+        Set-Parametre 'discord_avatar' ([string]$id.av)
         $null = Update-PacksPerso
     } catch {
         $null = Show-Alerte 'Connexion impossible' 'Le serveur des packs perso ne répond pas. Réessaie dans un moment.'
@@ -1989,7 +2006,7 @@ $Script:Xaml = @'
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <Border Width="32" Height="32" CornerRadius="16" Background="#5865F2" VerticalAlignment="Center">
+              <Border x:Name="RondCompte" Width="32" Height="32" CornerRadius="16" Background="#5865F2" VerticalAlignment="Center">
                 <TextBlock x:Name="TxtCompteInitiale" Text="&#xE77B;" FontFamily="{StaticResource Icones}" FontSize="14" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
               <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
@@ -4274,7 +4291,7 @@ function Start-Interface {
     }
 
     $Script:C = @{}
-    $noms = 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCopierId', 'BtnCompte', 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'RondCompte', 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCopierId', 'BtnCompte', 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
