@@ -725,7 +725,17 @@ function Install-DepuisArchive([hashtable]$Infos, [string]$Archive, [string]$Fiv
             Assert-EspaceLibre $FiveM ($totalOctets + 512MB) 'l''installation'
         }
 
-        Install-Plan $Infos $plan $sources ([bool]$zip) $FiveM $gta $debutCopie
+        # Le pack fournit un dossier citizen : l'ancien est entièrement mis de côté (sauvegardé) et remplacé
+        $aRetirer = @()
+        if (@($plan.Fichiers | Where-Object { $_.Cible -eq 'fivem' -and $_.Rel -like 'citizen\*' }).Count -gt 0) {
+            $dCitizen = Join-Path $FiveM 'citizen'
+            if ([IO.Directory]::Exists($dCitizen)) {
+                $n = $dCitizen.TrimEnd('\').Length + 1
+                $aRetirer = @([IO.Directory]::GetFiles($dCitizen, '*', [IO.SearchOption]::AllDirectories) | ForEach-Object { 'citizen\' + $_.Substring($n) })
+                Write-Journal "Ce pack remplace le dossier citizen : $($aRetirer.Count) fichiers actuels mis de côté."
+            }
+        }
+        Install-Plan $Infos $plan $sources ([bool]$zip) $FiveM $gta $debutCopie $aRetirer
     } finally {
         if ($zip) { $zip.Dispose() }
     }
@@ -785,7 +795,14 @@ function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$Depu
                 [IO.File]::SetAttributes($p, [IO.FileAttributes]::Normal)
                 [IO.File]::Move($p, $sauv)
                 $remplaces.Add($cle)
-                Write-Journal "Mis de côté (conflit) : $cle"
+                if (-not $cle.StartsWith('citizen\', [StringComparison]::OrdinalIgnoreCase)) { Write-Journal "Mis de côté (conflit) : $cle" }
+            }
+        }
+        # Remplacement complet de citizen : les sous-dossiers vidés disparaissent aussi
+        $dCitizen = Join-Path $FiveM 'citizen'
+        if (@($AMettreDeCote | Where-Object { $_ -like 'citizen\*' }).Count -gt 0 -and [IO.Directory]::Exists($dCitizen)) {
+            foreach ($d in ([IO.Directory]::GetDirectories($dCitizen, '*', [IO.SearchOption]::AllDirectories) | Sort-Object Length -Descending)) {
+                if ([IO.Directory]::GetFileSystemEntries($d).Count -eq 0) { [IO.Directory]::Delete($d) }
             }
         }
         foreach ($f in $fichiers) {
@@ -869,12 +886,46 @@ function Test-BasePropre([string]$FiveM) {
     return @(Get-Couches $FiveM | Where-Object { $_.Etat.type -eq 'nettoyage' }).Count -gt 0
 }
 
+function Get-CitizenDesPacks([string]$FiveM) {
+    # Fichiers de FiveM.app\citizen posés par les packs installés. Original = fichier de FiveM d'avant
+    # le premier pack qui l'a touché (dans la sauvegarde de cette couche), ou $null si le pack l'a ajouté.
+    # Present = le fichier est en place en ce moment (sinon le pack l'a retiré en remplaçant tout citizen).
+    $vus = [ordered]@{}
+    foreach ($c in @(Get-Couches $FiveM)) {
+        # Les fichiers mis de côté (remplaces) passent avant : une même couche peut retirer puis réajouter un fichier
+        foreach ($rel in @($c.Etat.remplaces)) {
+            if ($rel -and $rel -like 'citizen\*' -and -not $vus.Contains($rel)) {
+                $vus[$rel] = [IO.Path]::Combine($c.Dossier, 'sauvegarde', $rel)
+            }
+        }
+        foreach ($rel in @($c.Etat.ajoutes)) {
+            if ($rel -and $rel -like 'citizen\*' -and -not $vus.Contains($rel)) { $vus[$rel] = '' }
+        }
+    }
+    $res = New-Object Collections.Generic.List[object]
+    foreach ($k in $vus.Keys) {
+        $present = [IO.File]::Exists([IO.Path]::Combine($FiveM, $k))
+        $orig = if ($vus[$k] -and [IO.File]::Exists($vus[$k])) { $vus[$k] } else { $null }
+        if ($present -or $orig) { $res.Add([pscustomobject]@{ Cle = $k; Original = $orig; Present = $present }) }
+    }
+    return , $res
+}
+
 function New-CoucheNettoyage([string]$FiveM, [string]$Gta, [string]$Nom = 'Anciens mods, ReShade et ENB', [string]$Type = 'nettoyage') {
     $contenu = Get-ContenuANettoyer $FiveM $Gta
-    if ($contenu.Count -eq 0) { Write-Journal 'Rien à mettre de côté : aucun mod, ReShade ni ENB en place.'; return $false }
+    # Jeu vanilla : les fichiers citizen des packs sont aussi retirés, et ceux d'origine de FiveM remis en place
+    $citizen = if ($Type -eq 'vanilla') { Get-CitizenDesPacks $FiveM } else { New-Object Collections.Generic.List[object] }
+    $originaux = @{}
+    $aRemettre = New-Object Collections.Generic.List[string]   # fichiers d'origine absents en ce moment : recopiés
+    foreach ($ci in $citizen) {
+        if ($ci.Present) { if (-not $contenu.Contains($ci.Cle)) { $contenu.Add($ci.Cle) }; $originaux[$ci.Cle] = $ci.Original }
+        else { $aRemettre.Add($ci.Cle); $originaux[$ci.Cle] = $ci.Original }
+    }
+    if ($contenu.Count -eq 0 -and $aRemettre.Count -eq 0) { Write-Journal 'Rien à mettre de côté : aucun mod, ReShade ni ENB en place.'; return $false }
     if (@($contenu | Where-Object { $_.StartsWith('@gta\') }).Count -gt 0) { Assert-Ecriture $Gta }
     $quoi = if ($Type -eq 'vanilla') { 'Jeu vanilla' } else { 'Installation propre' }
-    Write-Journal "$quoi : $($contenu.Count) fichiers mis de côté (mods, ReShade, ENB)…"
+    $quels = if ($citizen.Count -gt 0) { 'mods, ReShade, ENB, citizen' } else { 'mods, ReShade, ENB' }
+    Write-Journal "$quoi : $($contenu.Count) fichiers mis de côté ($quels)…"
 
     $dCouches = Join-Path (Join-Path $FiveM $Script:NomEtat) 'couches'
     [IO.Directory]::CreateDirectory($dCouches) | Out-Null
@@ -885,8 +936,9 @@ function New-CoucheNettoyage([string]$FiveM, [string]$Gta, [string]$Nom = 'Ancie
     [IO.Directory]::CreateDirectory($dSauv) | Out-Null
 
     $deplaces = New-Object Collections.Generic.List[string]
+    $recopies = New-Object Collections.Generic.List[string]
     $etat = { [ordered]@{ nom = $Nom; version = ''; type = $Type; date = (Get-Date -Format 'dd/MM/yyyy HH:mm');
-                          chemin_gta = [string]$Gta; ajoutes = @(); remplaces = $deplaces.ToArray() } }
+                          chemin_gta = [string]$Gta; ajoutes = $recopies.ToArray(); remplaces = $deplaces.ToArray() } }
     $dossiers = New-Object Collections.Generic.HashSet[string]
     $i = 0
     try {
@@ -898,8 +950,16 @@ function New-CoucheNettoyage([string]$FiveM, [string]$Gta, [string]$Nom = 'Ancie
             [IO.File]::SetAttributes($src, [IO.FileAttributes]::Normal)
             [IO.File]::Move($src, $dst)
             $deplaces.Add($cle)
-            $null = $dossiers.Add([IO.Path]::GetDirectoryName($src))
+            if ($originaux[$cle]) { [IO.File]::Copy($originaux[$cle], $src, $true) }
+            else { $null = $dossiers.Add([IO.Path]::GetDirectoryName($src)) }
             if ($i % 50 -eq 0 -or $i -eq $contenu.Count) { Set-Progression 60 "Mise de côté de l'ancien contenu  ·  $i sur $($contenu.Count)" }
+        }
+        # citizen d'origine de FiveM retiré par un pack : recopié depuis la sauvegarde du pack
+        foreach ($cle in $aRemettre) {
+            $dst = [IO.Path]::Combine($FiveM, $cle)
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            $recopies.Add($cle)
+            [IO.File]::Copy($originaux[$cle], $dst, $true)
         }
     } catch {
         Write-Journal "Erreur pendant la mise de côté, retour à l'état précédent…"

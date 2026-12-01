@@ -52,6 +52,7 @@ function Read-Contenu {
     $Script:ListePacks = New-Object Collections.ArrayList
     foreach ($p in @($Script:Cfg.packs)) { if ($p) { $null = $Script:ListePacks.Add($p) } }
     Read-PacksPerso
+    foreach ($p in $Script:ListePacks) { Set-Prop $p '_apercu' ([string](Get-CheminImageLocal ([string]$p.image))) }   # aperçu des affiches, jamais enregistré
     $Script:ListeActus = New-Object Collections.ArrayList
     foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
 }
@@ -65,10 +66,10 @@ function Save-Contenu([switch]$Forcer) {
     $avecServeur = Test-ServeurPerso
     $publics = @(foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso })) {
         foreach ($n in 'perso', 'proprietaires') { if ($p.PSObject.Properties[$n]) { $p.PSObject.Properties.Remove($n) } }
-        if (-not $avecServeur) { $p; continue }
-        Set-IdPack $p
+        if ($avecServeur) { Set-IdPack $p }
+        # Copie sans l'aperçu local (_apercu, affichage seulement) ni, avec le serveur, le lien Google Drive
         $copie = [ordered]@{}
-        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne 'lien') { $copie[$pr.Name] = $pr.Value } }
+        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne '_apercu' -and -not ($avecServeur -and $pr.Name -eq 'lien')) { $copie[$pr.Name] = $pr.Value } }
         [pscustomobject]$copie
     })
     if ($avecServeur) { Save-LiensLocaux (Get-LiensPublics) }
@@ -216,7 +217,7 @@ function Read-PacksPerso {
 function Get-JsonServeur {
     $liste = foreach ($p in @($Script:ListePacks | Where-Object { $_.perso })) {
         $copie = [ordered]@{}
-        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne 'perso') { $copie[$pr.Name] = $pr.Value } }
+        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -notin 'perso', '_apercu') { $copie[$pr.Name] = $pr.Value } }
         $copie['proprietaires'] = @($p.proprietaires | Where-Object { $_ } | ForEach-Object { [string]$_ })
         [pscustomobject]$copie
     }
@@ -328,7 +329,7 @@ if ($SansInterface) { return }
 $Script:Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="7734 Studio" Width="1120" Height="760"
+        Title="7734 Studio" Width="1400" Height="880"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
@@ -500,99 +501,159 @@ $Script:Xaml = @'
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="Verre" TargetType="Border">
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#F0333337" Offset="0"/>
+            <GradientStop Color="#F0232326" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderBrush">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#45FFFFFF" Offset="0"/>
+            <GradientStop Color="#0AFFFFFF" Offset="0.55"/>
+            <GradientStop Color="#18FFFFFF" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style x:Key="VerreFort" TargetType="Border">
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#E83A3A3F" Offset="0"/>
+            <GradientStop Color="#E8222225" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderBrush">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#66FFFFFF" Offset="0"/>
+            <GradientStop Color="#14FFFFFF" Offset="0.5"/>
+            <GradientStop Color="#26FFFFFF" Offset="1"/>
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style x:Key="PiluleNav" TargetType="ListBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" CornerRadius="19" Padding="15,8" Margin="1,0" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#14FFFFFF"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="b" Property="Background">
+                  <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                      <GradientStop Color="#3DFFFFFF" Offset="0"/>
+                      <GradientStop Color="#17FFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                  </Setter.Value>
+                </Setter>
+                <Setter TargetName="b" Property="BorderBrush" Value="#38FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- Affiche d'un pack dans la rangée (sélection : contour blanc) -->
+    <Style x:Key="AfficheItem" TargetType="ListBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" CornerRadius="18" BorderThickness="3" BorderBrush="Transparent" Margin="0,0,14,0" Padding="2">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#40FFFFFF"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
 
   <Border Margin="18" CornerRadius="14" Background="#1C1C1E" BorderBrush="#3A3A3C" BorderThickness="1">
     <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55"/></Border.Effect>
     <Grid>
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="240"/>
+        <ColumnDefinition Width="0"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
       <!-- Barre latérale -->
-      <Border Grid.Column="0" CornerRadius="13,0,0,13" Background="#161618" BorderBrush="#2A2A2C" BorderThickness="0,0,1,0">
+      <Border Grid.Column="0" Visibility="Collapsed">
         <DockPanel Margin="16,14,12,16">
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
-            <Button x:Name="BtnFermer" Style="{StaticResource Feu}" Background="#FF5F57"/>
-            <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Margin="8,0,0,0"/>
-            <Button Style="{StaticResource Feu}" Background="#48484A" Margin="8,0,0,0"/>
-          </StackPanel>
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,22,0,0">
-            <Border x:Name="Logo" Width="46" Height="46" CornerRadius="11" Background="#2C2C2E"/>
-            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-              <TextBlock Text="Studio" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-              <TextBlock Text="Gestion de l'appli 7734" FontSize="12" Foreground="{StaticResource Texte2}"/>
-            </StackPanel>
-          </StackPanel>
+          
+          
 
-          <Border DockPanel.Dock="Bottom" CornerRadius="12" Background="{StaticResource Carte}" Padding="14,12">
-            <StackPanel>
-              <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="PointEtat" Width="8" Height="8" Fill="#30D158" VerticalAlignment="Center"/>
-                <TextBlock x:Name="TxtEtat" Text="Tout est en ligne" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="8,0,0,0"/>
-              </StackPanel>
-              <TextBlock x:Name="TxtEtatSous" Text="Les joueurs voient la même chose que vous." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,10"/>
-              <Button x:Name="BtnPublier" Style="{StaticResource Pilule}" Content="Publier" IsEnabled="False"/>
-            </StackPanel>
-          </Border>
+          
 
-          <ListBox x:Name="Nav" Margin="0,24,0,12" Background="Transparent" BorderThickness="0">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#F5F5F7" Width="26" VerticalAlignment="Center"/>
-                  <TextBlock Text="{Binding Nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          
         </DockPanel>
       </Border>
 
-      <Grid Grid.Column="1" Margin="0,40,0,0">
+      <Grid Grid.Column="1" Margin="0,92,0,0">
 
         <!-- PACKS -->
-        <Grid x:Name="PagePacks" Margin="28,0,28,24">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
-            <TextBlock Text="Packs" Style="{StaticResource Titre}"/>
-            <TextBlock Text="Liens Google Drive, descriptions et images. Les joueurs voient les changements à leur prochain lancement après « Publier »." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-          </StackPanel>
-          <DockPanel Grid.Row="1" Margin="0,0,18,0">
-            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
-              <Button x:Name="BtnPackAjouter" Style="{StaticResource Pilule}" Content="+ Ajouter" Padding="14,7"/>
-              <Button x:Name="BtnPackHaut" Style="{StaticResource Icone}" Content="&#xE70E;" Margin="6,0,0,0" ToolTip="Monter"/>
-              <Button x:Name="BtnPackBas" Style="{StaticResource Icone}" Content="&#xE70D;" Margin="6,0,0,0" ToolTip="Descendre"/>
-              <Button x:Name="BtnPackSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0" ToolTip="Supprimer"/>
+        <Grid x:Name="PagePacks" Margin="40,0,40,24">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid Margin="0,0,0,14">
+            <StackPanel>
+              <TextBlock Text="Packs" Style="{StaticResource Titre}"/>
+              <TextBlock Text="Clique sur une affiche pour modifier le pack. Les joueurs voient les changements à leur prochain lancement après « Publier »." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
             </StackPanel>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="6">
-              <ListBox x:Name="LstPacks" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                <ListBox.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel>
-                      <DockPanel>
-                        <!-- Pastille PERSO : pack privé, visible seulement par les comptes Discord autorisés -->
-                        <Border x:Name="Pastille" DockPanel.Dock="Right" CornerRadius="6" Padding="6,1,6,2" Background="#335E8BFF" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
-                          <TextBlock Text="PERSO" FontSize="9.5" FontWeight="Bold" Foreground="#8EB4FF"/>
-                        </Border>
-                        <TextBlock Text="{Binding nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
-                      </DockPanel>
-                      <TextBlock Text="{Binding taille}" FontSize="11" Foreground="White" Opacity="0.55"/>
-                    </StackPanel>
-                    <DataTemplate.Triggers>
-                      <DataTrigger Binding="{Binding perso}" Value="True"><Setter TargetName="Pastille" Property="Visibility" Value="Visible"/></DataTrigger>
-                    </DataTemplate.Triggers>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-            </Border>
-          </DockPanel>
-          <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="FormPack" Margin="0,0,12,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+              <Button x:Name="BtnPackHaut" Style="{StaticResource Icone}" Content="&#xE76B;" ToolTip="Vers la gauche"/>
+              <Button x:Name="BtnPackBas" Style="{StaticResource Icone}" Content="&#xE76C;" Margin="6,0,0,0" ToolTip="Vers la droite"/>
+              <Button x:Name="BtnPackSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0" ToolTip="Supprimer"/>
+              <Button x:Name="BtnPackAjouter" Style="{StaticResource Pilule}" Content="+ Nouveau pack" Padding="16,8" Margin="12,0,0,0"/>
+            </StackPanel>
+          </Grid>
+          <ListBox x:Name="LstPacks" Grid.Row="1" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource AfficheItem}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled" Margin="0,0,0,16">
+            <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Width="130">
+                  <Grid Height="150">
+                    <Border CornerRadius="14" Background="#2C2C2E"/>
+                    <Border CornerRadius="14">
+                      <Border.Background><ImageBrush ImageSource="{Binding _apercu}" Stretch="UniformToFill"/></Border.Background>
+                    </Border>
+                    <!-- Pastille PERSO : pack privé, visible seulement par les comptes Discord autorisés -->
+                    <Border x:Name="Pastille" CornerRadius="7" Padding="7,2,7,3" Background="#CC1C2A4A" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed">
+                      <TextBlock Text="PERSO" FontSize="10" FontWeight="Bold" Foreground="#8EB4FF"/>
+                    </Border>
+                  </Grid>
+                  <TextBlock Text="{Binding nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis" Margin="2,8,0,0"/>
+                  <TextBlock Text="{Binding taille}" FontSize="11" Foreground="#98989F" Margin="2,1,0,0"/>
+                </StackPanel>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding perso}" Value="True"><Setter TargetName="Pastille" Property="Visibility" Value="Visible"/></DataTrigger>
+                </DataTemplate.Triggers>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="FormPack" Margin="0,0,12,0" MaxWidth="980" HorizontalAlignment="Left">
               <!-- Pack perso : rangé sur le serveur privé, pas dans packs.json -->
-              <Border x:Name="CartePerso" CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12" Margin="0,0,0,16">
+              <Border x:Name="CartePerso" CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,0,0,16">
                 <StackPanel>
                   <Grid>
                     <StackPanel>
@@ -631,7 +692,7 @@ $Script:Xaml = @'
                 </StackPanel>
               </Grid>
               <TextBlock Style="{StaticResource Aide}" Text="Nouveau lien Drive, ou nouvelle version : les joueurs qui ont ce pack reçoivent « Mise à jour disponible » au lancement."/>
-              <Border CornerRadius="10" Background="{StaticResource Carte}" Padding="14,10" Margin="0,16,0,0">
+              <Border CornerRadius="10" Style="{StaticResource Verre}" Padding="14,10" Margin="0,16,0,0">
                 <Grid>
                   <StackPanel>
                     <TextBlock Text="Modifie le dossier de GTA V" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
@@ -642,7 +703,7 @@ $Script:Xaml = @'
               </Border>
               <TextBlock Text="Images" Style="{StaticResource Etiquette}"/>
               <StackPanel Width="190" HorizontalAlignment="Left">
-                <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Background="{StaticResource Carte}"/>
+                <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Style="{StaticResource Verre}"/>
                 <TextBlock Text="Couverture (carrée)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
                 <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
               </StackPanel>
@@ -680,7 +741,7 @@ $Script:Xaml = @'
         </Grid>
 
         <!-- ACTUALITÉS -->
-        <Grid x:Name="PageActus" Margin="28,0,28,24" Visibility="Collapsed">
+        <Grid x:Name="PageActus" Margin="40,0,40,24" Visibility="Collapsed">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
@@ -694,7 +755,7 @@ $Script:Xaml = @'
               <Button x:Name="BtnActuBas" Style="{StaticResource Icone}" Content="&#xE70D;" Margin="6,0,0,0"/>
               <Button x:Name="BtnActuSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0"/>
             </StackPanel>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="6">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="6">
               <ListBox x:Name="LstActus" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListBox.ItemTemplate>
                   <DataTemplate>
@@ -733,7 +794,7 @@ $Script:Xaml = @'
             <TextBlock Text="Sondage" Style="{StaticResource Titre}"/>
             <TextBlock Text="Une question pour choisir vos prochains packs. Les joueurs votent en un clic dans l'onglet Communauté." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
 
-            <Border x:Name="CarteActuel" CornerRadius="14" Background="{StaticResource Carte}" Padding="18,14" Margin="0,18,0,0">
+            <Border x:Name="CarteActuel" CornerRadius="14" Style="{StaticResource Verre}" Padding="18,14" Margin="0,18,0,0">
               <Grid>
                 <StackPanel Margin="0,0,170,0">
                   <TextBlock x:Name="TxtSEtat" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
@@ -749,7 +810,7 @@ $Script:Xaml = @'
             </Border>
 
             <TextBlock Text="1. CRÉER LE FORMULAIRE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,24,0,8"/>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,14">
               <Grid>
                 <TextBlock Margin="0,0,190,0" TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource Texte}" LineHeight="20"
                            Text="Créez un formulaire Google avec UNE question « Choix multiples » (ex. « Quel pack pour la suite ? » avec Tokyo, Dubaï, Paris). Puis : Envoyer &gt; icône lien &gt; Copier."/>
@@ -783,7 +844,7 @@ $Script:Xaml = @'
             <TextBlock Text="La page d'accueil de l'appli : le pack du mois et le compte à rebours jusqu'au prochain." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
 
             <TextBlock Text="PACK DU MOIS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,14">
               <StackPanel>
                 <TextBlock Text="Pack mis en avant" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
                 <WrapPanel x:Name="ChoixUne"/>
@@ -794,7 +855,7 @@ $Script:Xaml = @'
             </Border>
 
             <TextBlock Text="PROCHAIN PACK (COMPTE À REBOURS)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,14">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,14">
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
                 <StackPanel>
@@ -829,14 +890,14 @@ $Script:Xaml = @'
               <Button x:Name="BtnStatsActualiser" Style="{StaticResource Secondaire}" Content="Actualiser" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             </Grid>
             <UniformGrid Columns="2" Margin="0,20,0,0">
-              <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,16" Margin="0,0,9,0">
+              <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="20,16" Margin="0,0,9,0">
                 <StackPanel>
                   <TextBlock Text="TÉLÉCHARGEMENTS DE L'APPLI" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
                   <TextBlock x:Name="TxtStatTotal" FontSize="40" FontWeight="Bold" Foreground="{StaticResource Texte}" Margin="0,4,0,0"/>
                   <TextBlock x:Name="TxtStatTotalSous" FontSize="12" Foreground="{StaticResource Texte2}"/>
                 </StackPanel>
               </Border>
-              <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="20,16" Margin="9,0,0,0">
+              <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="20,16" Margin="9,0,0,0">
                 <StackPanel>
                   <TextBlock Text="VOTES AU SONDAGE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
                   <TextBlock x:Name="TxtStatVotes" FontSize="40" FontWeight="Bold" Foreground="{StaticResource Texte}" Margin="0,4,0,0"/>
@@ -845,9 +906,9 @@ $Script:Xaml = @'
               </Border>
             </UniformGrid>
             <TextBlock Text="PAR VERSION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="18,14"><StackPanel x:Name="ListeStatsVersions"/></Border>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14"><StackPanel x:Name="ListeStatsVersions"/></Border>
             <TextBlock Text="SONDAGE EN COURS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="18,14"><StackPanel x:Name="ListeStatsSondage"/></Border>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14"><StackPanel x:Name="ListeStatsSondage"/></Border>
             <TextBlock Style="{StaticResource Aide}" Text="Le nombre de packs installés n'est pas compté : l'appli n'envoie aucune donnée sur les joueurs."/>
           </StackPanel>
         </ScrollViewer>
@@ -860,7 +921,7 @@ $Script:Xaml = @'
             <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
             <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais). Le bouton « Rejoindre le Discord » apparaît dans l'onglet Communauté."/>
 
-            <Border CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12" Margin="0,22,0,0">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0">
               <Grid>
                 <StackPanel>
                   <TextBlock Text="Décorations de Noël" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
@@ -871,7 +932,7 @@ $Script:Xaml = @'
             </Border>
 
             <TextBlock Text="PACKS PERSO (CONNEXION DISCORD)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
-            <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
+            <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="18,16">
               <StackPanel>
                 <TextBlock Text="Adresse du serveur" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
                 <TextBox x:Name="TxtServeur" Style="{StaticResource Champ}"/>
@@ -887,7 +948,7 @@ $Script:Xaml = @'
             </Border>
 
             <TextBlock Text="NOUVELLE VERSION DE L'APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
-            <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
+            <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="18,16">
               <StackPanel>
                 <TextBlock x:Name="TxtVersionActuelle" FontSize="13" Foreground="{StaticResource Texte}"/>
                 <TextBlock Text="Seulement si le code de l'appli a changé. Pour les packs, actus et sondages, « Publier » suffit." FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
@@ -908,6 +969,47 @@ $Script:Xaml = @'
           </StackPanel>
         </ScrollViewer>
       </Grid>
+
+      <!-- En-tête (design Cinéma) : feux et logo à gauche, navigation au centre, publication à droite -->
+      <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="22,24,0,0">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="BtnFermer" Style="{StaticResource Feu}" Background="#FF5F57"/>
+            <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Margin="8,0,0,0"/>
+            <Button Style="{StaticResource Feu}" Background="#48484A" Margin="8,0,0,0"/>
+          </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
+            <Border x:Name="Logo" Width="46" Height="46" CornerRadius="11" Background="#2C2C2E"/>
+            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+              <TextBlock Text="Studio" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+              <TextBlock Text="Gestion de l'appli 7734" FontSize="12" Foreground="{StaticResource Texte2}"/>
+            </StackPanel>
+          </StackPanel>
+      </StackPanel>
+      <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0" CornerRadius="24" Padding="5" Style="{StaticResource VerreFort}">
+        <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource PiluleNav}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+            <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+      </Border>
+      <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top">
+        <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,22,0" CornerRadius="24" Padding="16,7,7,7" Style="{StaticResource VerreFort}">
+            <StackPanel Orientation="Horizontal">
+              <Ellipse x:Name="PointEtat" Width="9" Height="9" Fill="#30D158" VerticalAlignment="Center"/>
+              <StackPanel Margin="9,0,14,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtEtat" Text="Tout est en ligne" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                <TextBlock x:Name="TxtEtatSous" Text="Les joueurs voient la même chose que vous." FontSize="10.5" Foreground="{StaticResource Texte2}" Visibility="Collapsed"/>
+              </StackPanel>
+              <Button x:Name="BtnPublier" Style="{StaticResource Pilule}" Content="Publier" IsEnabled="False" Padding="20,8"/>
+            </StackPanel>
+          </Border>
+      </Border>
 
       <!-- Alerte -->
       <Border x:Name="Voile" Grid.ColumnSpan="2" CornerRadius="13" Background="#A6000000" Visibility="Collapsed">
@@ -999,6 +1101,8 @@ function Show-PackForm {
 
 function Update-ListePacks([int]$Selection) {
     $C = $Script:S
+    # Aperçu des affiches : image locale du dossier images\ (instantané, hors ligne). Jamais enregistré
+    foreach ($p in $Script:ListePacks) { Set-Prop $p '_apercu' ([string](Get-CheminImageLocal ([string]$p.image))) }
     $C.LstPacks.ItemsSource = $null
     $C.LstPacks.ItemsSource = $Script:ListePacks
     if ($Script:ListePacks.Count -gt 0) { $C.LstPacks.SelectedIndex = [Math]::Max(0, [Math]::Min($Selection, $Script:ListePacks.Count - 1)) }
@@ -1026,6 +1130,7 @@ function Select-ImagePack([string]$Champ, [string]$Suffixe) {
     [IO.Directory]::CreateDirectory((Split-Path $dest)) | Out-Null
     Copy-Item -LiteralPath $dlg.FileName -Destination $dest -Force
     Set-ChampPack $Champ (Get-UrlImage $nom)
+    if ($Champ -eq 'image') { Set-Prop $p '_apercu' $dest; $Script:S.LstPacks.Items.Refresh() }
     Show-PackForm
 }
 
