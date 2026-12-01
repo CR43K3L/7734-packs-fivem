@@ -1345,6 +1345,254 @@ function Clear-CacheFiveM([string]$FiveM) {
     return ($avant - $apres)
 }
 
+# ---- Compte Discord et packs perso
+# Le serveur (Cloudflare Worker, adresse "serveur" dans packs.json) fait la connexion Discord et ne renvoie
+# au joueur que les packs qui lui sont attribués. L'appli garde seulement un jeton 7734 signé (pas celui de Discord).
+
+function Get-SessionDiscord {
+    $p = Get-Parametres
+    if ($p -and $p.discord_jeton) { return [pscustomobject]@{ Jeton = [string]$p.discord_jeton; Id = [string]$p.discord_id; Nom = [string]$p.discord_nom } }
+    return $null
+}
+
+function Invoke-ServeurPerso([string]$Chemin, [string]$Jeton) {
+    $req = [Net.HttpWebRequest]::Create(([string]$Script:Config.serveur).TrimEnd('/') + $Chemin)
+    $req.UserAgent = '7734-PacksGFX'
+    $req.Timeout = 6000; $req.ReadWriteTimeout = 6000
+    if ($Jeton) { $req.Headers['Authorization'] = 'Bearer ' + $Jeton }
+    try {
+        $rep = $req.GetResponse()
+    } catch [Net.WebException] {
+        $r = $_.Exception.Response
+        if ($r -and [int]$r.StatusCode -eq 401) { return 'SESSION_INVALIDE' }
+        throw
+    }
+    try {
+        $lecteur = New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)
+        return $lecteur.ReadToEnd() | ConvertFrom-Json
+    } finally { $rep.Close() }
+}
+
+function Update-PacksPerso {
+    # Renvoie $true si la liste a pu être lue (connecté), $false si la session a expiré
+    $s = Get-SessionDiscord
+    if (-not $s -or -not $Script:Config.serveur) { $Script:PacksPerso = @(); return $false }
+    $d = Invoke-ServeurPerso '/packs' $s.Jeton
+    if ($d -eq 'SESSION_INVALIDE') { Disconnect-Discord; return $false }
+    # Le serveur renouvelle la session après avoir revérifié l'appartenance au serveur Discord
+    if ($d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
+    $Script:PacksPerso = @($d.packs | ForEach-Object { $_ | Add-Member -NotePropertyName perso -NotePropertyValue $true -Force -PassThru })
+    $Script:Membre = [bool]$d.utilisateur.membre
+    if ($d.utilisateur.nom -and $d.utilisateur.nom -ne $s.Nom) { Set-Parametre 'discord_nom' ([string]$d.utilisateur.nom) }
+    # Liens de mes packs : donnés seulement aux membres, jamais écrits dans packs.json
+    Clear-LiensServeur
+    if ($d.liens) {
+        foreach ($p in @($Script:PacksPublics)) {
+            $id = [string]$p.id
+            if ($id -and $d.liens.PSObject.Properties[$id] -and -not $p.lien) {
+                $p | Add-Member -NotePropertyName lien -NotePropertyValue ([string]$d.liens.$id) -Force
+                $p | Add-Member -NotePropertyName lien_serveur -NotePropertyValue $true -Force
+            }
+        }
+    }
+    return $true
+}
+
+function Clear-LiensServeur {
+    foreach ($p in @($Script:PacksPublics)) { if ($p.lien_serveur) { $p.lien = ''; $p.lien_serveur = $false } }
+}
+
+function Disconnect-Discord {
+    foreach ($k in 'discord_jeton', 'discord_id', 'discord_nom') { Set-Parametre $k '' }
+    $Script:PacksPerso = @()
+    $Script:Membre = $false
+    Clear-LiensServeur
+}
+
+function Request-AccesPack($Pack) {
+    # Pack sans lien : il faut être connecté et membre du serveur Discord pour le télécharger
+    if (-not $Script:Config.serveur) { $null = Show-Alerte 'Téléchargement indisponible' 'Le lien de ce pack n''est pas disponible pour le moment.'; return }
+    $s = Get-SessionDiscord
+    if (-not $s) {
+        if (Show-Alerte 'Gratuit pour les membres' 'Mes packs sont gratuits pour les membres du serveur Discord 7734. Connecte-toi avec ton compte Discord pour les télécharger.' $true 'Se connecter') { Start-ConnexionDiscord }
+        return
+    }
+    if (-not $Script:Membre) {
+        # Pas d'invitation proposée : l'accès est réservé aux membres déjà sur le serveur
+        if (Show-Alerte 'Réservé aux membres' "Mes packs sont réservés aux membres du serveur Discord 7734, et ton compte $($s.Nom) n'en fait pas partie." $true 'Revérifier') {
+            Disconnect-Discord; Update-ListePacks; Start-ConnexionDiscord
+        }
+        return
+    }
+    $null = Show-Alerte 'Lien pas encore disponible' "Le lien de « $($Pack.nom) » n'est pas encore en ligne. Réessaie un peu plus tard."
+}
+
+function New-PinceauFige([string]$Hex) {
+    $b = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($Hex))
+    $b.Freeze()
+    return $b.PSObject.BaseObject
+}
+
+function Update-ListePacks {
+    # Reconstruit la liste de la barre latérale : packs publics puis packs perso (pastille bleue PERSO)
+    $C = $Script:C
+    $selection = if ($Script:IndexPack -ge 0 -and $Script:Packs -and $Script:IndexPack -lt $Script:Packs.Count) { [string]$Script:Packs[$Script:IndexPack].nom } else { $null }
+    $Script:Packs = @($Script:PacksPublics) + @($Script:PacksPerso)
+    $orangeFond = New-PinceauFige '#33FF9F0A'; $orangeTexte = New-PinceauFige '#FFB340'
+    $bleuFond = New-PinceauFige '#335E8BFF'; $bleuTexte = New-PinceauFige '#8EB4FF'
+    $Script:ElementsPacks = @(foreach ($p in $Script:Packs) {
+        $morceaux = @()
+        if ($p.version) { $morceaux += "Version $($p.version)" }
+        if ($p.taille) { $morceaux += [string]$p.taille }
+        $base = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' }
+        $n = Split-NomPack ([string]$p.nom)
+        $vignette = $null
+        if ($p.image) { $ch = Get-ImageApercu ([string]$p.image); if ($ch) { $vignette = New-ImageBrush $ch 96 } }
+        if (-not $vignette) { $vignette = New-ImageBrush $Script:FichierLogo 96 }
+        if ($vignette) { $vignette.Stretch = 'UniformToFill'; $vignette.Freeze(); $vignette = $vignette.PSObject.BaseObject }   # objet WPF brut : la liaison XAML n'accepte pas l'enveloppe PowerShell
+        $perso = [bool]$p.perso
+        $etiquette = if ($perso) { 'PERSO' } else { $n.Etiquette }
+        [pscustomobject]@{
+            Nom = $n.Nom; Base = $base; Sous = $base; Vignette = $vignette
+            Etiquette = $etiquette; EtiquetteVisible = $(if ($etiquette) { [Windows.Visibility]::Visible } else { [Windows.Visibility]::Collapsed })
+            EtiquetteFond = $(if ($perso) { $bleuFond } else { $orangeFond }); EtiquetteTexte = $(if ($perso) { $bleuTexte } else { $orangeTexte })
+        }
+    })
+    $C.ListePacks.ItemsSource = $Script:ElementsPacks
+    if ($selection) {
+        $i = [array]::IndexOf(@($Script:Packs | ForEach-Object { [string]$_.nom }), $selection)
+        if ($i -ge 0) { $C.ListePacks.SelectedIndex = $i }
+    }
+    Update-EtatsPacks
+    Update-CarteCompte
+}
+
+function Update-CarteCompte {
+    $C = $Script:C
+    if (-not $C.CarteCompte) { return }
+    # Pas de serveur configuré : la fonction n'existe pas encore pour les joueurs
+    if (-not $Script:Config.serveur) { $C.CarteCompte.Visibility = 'Collapsed'; return }
+    $C.CarteCompte.Visibility = 'Visible'
+    $s = Get-SessionDiscord
+    if ($Script:AttenteDiscord) {
+        $C.TxtCompteNom.Text = 'Connexion en cours…'
+        $C.TxtCompteSous.Text = 'Termine dans ton navigateur'
+        $C.BtnCompte.Content = 'Annuler'
+        $C.BtnCopierId.Visibility = 'Collapsed'
+    } elseif ($s) {
+        $C.TxtCompteInitiale.FontFamily = New-Object Windows.Media.FontFamily('Segoe UI')
+        $C.TxtCompteInitiale.Text = if ($s.Nom) { $s.Nom.Substring(0, 1).ToUpper() } else { '?' }
+        $C.TxtCompteNom.Text = $s.Nom
+        $nb = @($Script:PacksPerso).Count
+        $statut = if ($Script:Membre) { 'Membre ✓' } else { 'Pas encore membre' }
+        $C.TxtCompteSous.Text = if ($nb -eq 0) { $statut } elseif ($nb -eq 1) { "$statut  ·  1 pack perso" } else { "$statut  ·  $nb packs perso" }
+        $C.BtnCompte.Content = 'Déconnexion'
+        $C.BtnCompte.Background = New-PinceauFige '#3A3A3C'
+        $C.BtnCopierId.Visibility = 'Visible'
+    } else {
+        $C.TxtCompteInitiale.FontFamily = $Script:Fenetre.FindResource('Icones')
+        $C.TxtCompteInitiale.Text = [string][char]0xE77B
+        $C.TxtCompteNom.Text = 'Connexion Discord'
+        $C.TxtCompteSous.Text = 'Pour télécharger les packs'
+        $C.BtnCompte.Content = 'Connexion'
+        $C.BtnCompte.Background = New-PinceauFige '#5865F2'
+        $C.BtnCopierId.Visibility = 'Collapsed'
+    }
+}
+
+$Script:ScriptAttenteDiscord = {
+    # Tourne à part (l'interface reste fluide) : attend que le navigateur revienne sur 127.0.0.1 avec le jeton
+    param($Ecoute, [string]$Etat)
+    $fin = (Get-Date).AddMinutes(5)
+    while ((Get-Date) -lt $fin) {
+        if (-not $Ecoute.Pending()) { Start-Sleep -Milliseconds 150; continue }
+        $client = $Ecoute.AcceptTcpClient()
+        try {
+            $client.ReceiveTimeout = 4000
+            $flux = $client.GetStream()
+            $lecteur = New-Object IO.StreamReader($flux, [Text.Encoding]::ASCII)
+            $ligne = $lecteur.ReadLine()
+            while ($true) { $l = $lecteur.ReadLine(); if ($null -eq $l -or $l -eq '') { break } }
+            $jeton = $null
+            if ($ligne -match '^GET /retour\?(\S+) HTTP') {
+                $vals = @{}
+                foreach ($morceau in $Matches[1].Split('&')) {
+                    $kv = $morceau.Split('=', 2)
+                    if ($kv.Count -eq 2) { $vals[$kv[0]] = [Uri]::UnescapeDataString($kv[1].Replace('+', ' ')) }
+                }
+                if ($vals['etat'] -eq $Etat -and $vals['jeton']) { $jeton = $vals['jeton'] }
+            }
+            $titre = if ($jeton) { 'Connecté à 7734' } else { 'Page introuvable' }
+            $texte = if ($jeton) { 'Tu peux fermer cet onglet et revenir sur l''application.' } else { '' }
+            $html = "<!doctype html><html lang=`"fr`"><meta charset=`"utf-8`"><title>7734</title><body style=`"margin:0;height:100vh;display:grid;place-items:center;background:#1c1c1e;color:#f5f5f7;font-family:Segoe UI,sans-serif`"><div style=`"text-align:center`"><h1 style=`"font-size:22px`">$titre</h1><p style=`"color:#98989f`">$texte</p></div></body></html>"
+            $corps = [Text.Encoding]::UTF8.GetBytes($html)
+            $entete = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $(if ($jeton) { '200 OK' } else { '404 Not Found' })`r`nContent-Type: text/html; charset=utf-8`r`nContent-Length: $($corps.Length)`r`nConnection: close`r`n`r`n")
+            $flux.Write($entete, 0, $entete.Length); $flux.Write($corps, 0, $corps.Length); $flux.Flush()
+            if ($jeton) { return $jeton }
+        } catch { } finally { $client.Close() }
+    }
+    return $null
+}
+
+function Start-ConnexionDiscord {
+    if ($Script:AttenteDiscord -or -not $Script:Config.serveur) { return }
+    $ecoute = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+    $ecoute.Start()
+    $port = ([Net.IPEndPoint]$ecoute.LocalEndpoint).Port
+    # Valeur aléatoire vérifiée au retour : seul ce navigateur, lancé par cette appli, peut terminer la connexion
+    $octets = New-Object byte[] 16
+    ([Security.Cryptography.RandomNumberGenerator]::Create()).GetBytes($octets)
+    $etat = -join ($octets | ForEach-Object { $_.ToString('x2') })
+    $ps = [PowerShell]::Create()
+    $null = $ps.AddScript($Script:ScriptAttenteDiscord).AddArgument($ecoute).AddArgument($etat)
+    $Script:AttenteDiscord = @{ Ecoute = $ecoute; Etat = $etat; Ps = $ps; Resultat = $ps.BeginInvoke() }
+    Start-Process (([string]$Script:Config.serveur).TrimEnd('/') + "/connexion?port=$port&etat=$etat")
+    Update-CarteCompte
+    $Script:MinuteurDiscord = New-Object Windows.Threading.DispatcherTimer
+    $Script:MinuteurDiscord.Interval = [TimeSpan]::FromMilliseconds(300)
+    $Script:MinuteurDiscord.Add_Tick({
+        $a = $Script:AttenteDiscord
+        if (-not $a -or -not $a.Resultat.IsCompleted) { return }
+        $jeton = $null
+        try { $jeton = @($a.Ps.EndInvoke($a.Resultat)) | Select-Object -Last 1 } catch { }
+        Stop-ConnexionDiscord
+        if ($jeton) { Complete-ConnexionDiscord ([string]$jeton) }
+    })
+    $Script:MinuteurDiscord.Start()
+}
+
+function Stop-ConnexionDiscord {
+    $a = $Script:AttenteDiscord
+    $Script:AttenteDiscord = $null
+    if ($Script:MinuteurDiscord) { $Script:MinuteurDiscord.Stop() }
+    if ($a) {
+        try { $a.Ecoute.Stop() } catch { }
+        try { if (-not $a.Resultat.IsCompleted) { $a.Ps.Stop() } } catch { }
+        try { $a.Ps.Dispose() } catch { }
+    }
+    Update-CarteCompte
+}
+
+function Complete-ConnexionDiscord([string]$Jeton) {
+    # Lit l'identité dans le jeton (la signature est vérifiée par le serveur à chaque requête)
+    try {
+        $corps = $Jeton.Split('.')[0].Replace('-', '+').Replace('_', '/')
+        $corps += '=' * ((4 - $corps.Length % 4) % 4)
+        $id = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($corps)) | ConvertFrom-Json
+        Set-Parametre 'discord_jeton' $Jeton
+        Set-Parametre 'discord_id' ([string]$id.id)
+        Set-Parametre 'discord_nom' ([string]$id.nom)
+        $null = Update-PacksPerso
+    } catch {
+        $null = Show-Alerte 'Connexion impossible' 'Le serveur des packs perso ne répond pas. Réessaie dans un moment.'
+    }
+    Update-ListePacks
+    $nb = @($Script:PacksPerso).Count
+    if ($nb -gt 0) {
+        $null = Show-Alerte "Bienvenue $((Get-SessionDiscord).Nom) !" $(if ($nb -eq 1) { 'Ton pack perso est disponible dans la liste des packs.' } else { "Tes $nb packs perso sont disponibles dans la liste des packs." })
+    }
+}
+
 if ($ChargerSeulement) { return }
 
 # ---------------------------------------------------------------- Interface (WPF)
@@ -1733,6 +1981,26 @@ $Script:Xaml = @'
             </Border>
           </Grid>
 
+          <!-- Compte Discord : donne accès aux packs perso attribués au joueur -->
+          <Border x:Name="CarteCompte" DockPanel.Dock="Bottom" Margin="0,0,0,10" CornerRadius="10" Padding="10,8" Background="#14FFFFFF" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border Width="32" Height="32" CornerRadius="16" Background="#5865F2" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtCompteInitiale" Text="&#xE77B;" FontFamily="{StaticResource Icones}" FontSize="14" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtCompteNom" Text="Connexion Discord" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TxtCompteSous" Text="Pour télécharger les packs" FontSize="11" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="BtnCopierId" Style="{StaticResource Lien}" Content="Copier mon ID Discord" FontSize="11" HorizontalAlignment="Left" Margin="-6,0,0,-4" Visibility="Collapsed"/>
+              </StackPanel>
+              <Button x:Name="BtnCompte" Grid.Column="2" Style="{StaticResource Pilule}" Background="#5865F2" Content="Connexion" FontSize="12" Padding="12,6" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+
           <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,12">
             <TextBlock Text="Outils" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="8,0,0,6"/>
             <ListBox x:Name="ListeOutils" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -1777,8 +2045,8 @@ $Script:Xaml = @'
                   </Border>
                   <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
                     <DockPanel>
-                      <Border DockPanel.Dock="Right" Style="{StaticResource Etiquette}" Margin="6,0,0,0" Visibility="{Binding EtiquetteVisible}">
-                        <TextBlock Text="{Binding Etiquette}" FontSize="9.5" FontWeight="Bold" Foreground="#FFB340"/>
+                      <Border DockPanel.Dock="Right" Style="{StaticResource Etiquette}" Background="{Binding EtiquetteFond}" Margin="6,0,0,0" Visibility="{Binding EtiquetteVisible}">
+                        <TextBlock Text="{Binding Etiquette}" FontSize="9.5" FontWeight="Bold" Foreground="{Binding EtiquetteTexte}"/>
                       </Border>
                       <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
@@ -1929,7 +2197,7 @@ $Script:Xaml = @'
                       </Border.Effect>
                     </Border>
                     <StackPanel Grid.Column="1" Margin="32,0,0,0" VerticalAlignment="Center">
-                      <TextBlock Text="PACK GRAPHIQUE FIVEM" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <TextBlock x:Name="TxtKickerPack" Text="PACK GRAPHIQUE FIVEM" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
                       <WrapPanel Margin="0,4,0,0">
                         <TextBlock x:Name="TxtNomPack" FontSize="42" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" Margin="0,0,12,0"/>
                         <Border x:Name="BadgeEtiquette" Style="{StaticResource Etiquette}" Padding="9,3" CornerRadius="8" Margin="0,8,0,0" Visibility="Collapsed">
@@ -2557,6 +2825,7 @@ function Show-Pack([int]$Index) {
     $p = $Script:Packs[$Index]
     $n = Split-NomPack ([string]$p.nom)
     $C.TxtNomPack.Text = $n.Nom
+    $C.TxtKickerPack.Text = if ($p.perso) { 'PACK PERSO  ·  RIEN QUE POUR TOI' } else { 'PACK GRAPHIQUE FIVEM' }
     $C.TxtEtiquette.Text = $n.Etiquette
     $C.BadgeEtiquette.Visibility = if ($n.Etiquette) { 'Visible' } else { 'Collapsed' }
     $morceaux = @()
@@ -3434,6 +3703,7 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
     if ($Index -lt 0) { return }
     if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app avec « Modifier… ».'; return }
     $p = $Script:Packs[$Index]
+    if (-not $p.lien) { Request-AccesPack $p; return }
     $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
     $taille = if ($p.taille) { " ($($p.taille))" } else { '' }
 
@@ -3969,7 +4239,9 @@ function Start-Interface {
     $Script:EchelleImages = [Math]::Max(1.0, $Script:FormatEcran.Reel)
     $config = Get-Config
     $Script:Config = $config
-    $Script:Packs = @($config.packs)
+    $Script:PacksPublics = @($config.packs)
+    $Script:PacksPerso = @()
+    $Script:Packs = $Script:PacksPublics
     $Script:Depot = [string]$config.depot_github
     $Script:IndexPack = -1
     $titre = if ($config.nom_installateur) { [string]$config.nom_installateur } else { 'Packs graphiques' }
@@ -4002,7 +4274,7 @@ function Start-Interface {
     }
 
     $Script:C = @{}
-    $noms = 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCopierId', 'BtnCompte', 'CarteHero', 'Neige', 'Guirlande', 'Congere', 'DecoSapin', 'DecoLogo', 'Cadre', 'BtnAgrandir', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtSousTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir', 'BtnVersSauvegardes',
@@ -4128,23 +4400,9 @@ function Start-Interface {
     if (Test-Path -LiteralPath $fv) { $Script:VersionApp = (Get-Content -LiteralPath $fv -Raw).Trim() }
     $C.TxtSousTitre.Text = if ($Script:VersionApp) { "$sousTitre  ·  v$($Script:VersionApp)" } else { $sousTitre }
 
-    # Listes de la barre latérale
-    $Script:ElementsPacks = @(foreach ($p in $Script:Packs) {
-        $morceaux = @()
-        if ($p.version) { $morceaux += "Version $($p.version)" }
-        if ($p.taille) { $morceaux += [string]$p.taille }
-        $base = if ($morceaux) { $morceaux -join '  ·  ' } else { 'Pack graphique' }
-        $n = Split-NomPack ([string]$p.nom)
-        $vignette = $null
-        if ($p.image) { $ch = Get-ImageApercu ([string]$p.image); if ($ch) { $vignette = New-ImageBrush $ch 96 } }
-        if (-not $vignette) { $vignette = New-ImageBrush $Script:FichierLogo 96 }
-        if ($vignette) { $vignette.Stretch = 'UniformToFill'; $vignette.Freeze(); $vignette = $vignette.PSObject.BaseObject }   # objet WPF brut : la liaison XAML n'accepte pas l'enveloppe PowerShell
-        [pscustomobject]@{
-            Nom = $n.Nom; Base = $base; Sous = $base; Vignette = $vignette
-            Etiquette = $n.Etiquette; EtiquetteVisible = $(if ($n.Etiquette) { [Windows.Visibility]::Visible } else { [Windows.Visibility]::Collapsed })
-        }
-    })
-    $C.ListePacks.ItemsSource = $Script:ElementsPacks
+    # Listes de la barre latérale (packs publics + packs perso du joueur connecté)
+    if ($Script:Config.serveur -and (Get-SessionDiscord)) { try { $null = Update-PacksPerso } catch { } }
+    Update-ListePacks
     $Script:Outils = @(
         [pscustomobject]@{ Nom = 'QuantV update';           Icone = [string][char]0xE898; Page = 'PageImport';      Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Paramètres graphiques';   Icone = [string][char]0xE713; Page = 'PageReglages';    Badge = [Windows.Visibility]::Collapsed },
@@ -4300,6 +4558,27 @@ function Start-Interface {
         if (-not (Show-Alerte "Annuler « $nom » ?" 'Les fichiers seront remis exactement comme avant cette installation.' $true 'Annuler l''installation')) { return }
         Invoke-Operation $null '' { Assert-FiveMFerme; $null = Remove-DerniereCouche $Script:CheminFiveM; Set-Progression 100 "« $nom » annulé." }
     })
+    # ---- Compte Discord (packs perso)
+    $C.BtnCompte.Add_Click({
+        if ($Script:AttenteDiscord) { Stop-ConnexionDiscord; return }
+        if (Get-SessionDiscord) {
+            if (-not (Show-Alerte 'Se déconnecter ?' 'Tes packs perso disparaîtront de la liste jusqu''à ta prochaine connexion. Un pack perso déjà installé reste en place.' $true 'Déconnexion')) { return }
+            $persoAffiche = $Script:IndexPack -ge 0 -and $Script:IndexPack -lt $Script:Packs.Count -and [bool]$Script:Packs[$Script:IndexPack].perso
+            Disconnect-Discord
+            Update-ListePacks
+            if ($persoAffiche) { $Script:IndexPack = -1; $Script:C.ListeAccueil.SelectedIndex = 0 }
+            return
+        }
+        Start-ConnexionDiscord
+    })
+    $C.BtnCopierId.Add_Click({
+        $s = Get-SessionDiscord
+        if (-not $s) { return }
+        [Windows.Clipboard]::SetText($s.Id)
+        $null = Show-Alerte 'Identifiant copié' "Ton identifiant Discord ($($s.Id)) est dans le presse-papiers. Envoie-le à 7734 pour qu'un pack perso te soit attribué."
+    })
+    $win.Add_Closed({ try { Stop-ConnexionDiscord } catch { } })
+
     $C.BtnVanilla.Add_Click({
         if (-not (Show-Alerte 'Passer en jeu vanilla ?' 'Mods, ReShade et ENB seront mis de côté (rien n''est supprimé). Pour retrouver ton pack : « Quitter le vanilla » sur cette page.' $true 'Passer en vanilla')) { return }
         Invoke-Operation $null '' {

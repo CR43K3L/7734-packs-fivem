@@ -51,6 +51,7 @@ function Read-Contenu {
     $Script:Depot = [string]$Script:Cfg.depot_github
     $Script:ListePacks = New-Object Collections.ArrayList
     foreach ($p in @($Script:Cfg.packs)) { if ($p) { $null = $Script:ListePacks.Add($p) } }
+    Read-PacksPerso
     $Script:ListeActus = New-Object Collections.ArrayList
     foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
 }
@@ -59,7 +60,19 @@ function Save-Contenu([switch]$Forcer) {
     if (-not $Forcer -and (Test-Path -LiteralPath $Script:FichierPacks) -and (Get-Empreinte) -ne $Script:EmpreinteLue) {
         throw 'MODIFIE_AILLEURS'
     }
-    Set-Prop $Script:Cfg 'packs' @($Script:ListePacks.ToArray())
+    # packs.json (public) : jamais les packs perso, ni la liste des comptes autorisés.
+    # Avec le serveur configuré, les liens Google Drive n'y sont plus écrits non plus (gardés sur le serveur + copie locale)
+    $avecServeur = Test-ServeurPerso
+    $publics = @(foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso })) {
+        foreach ($n in 'perso', 'proprietaires') { if ($p.PSObject.Properties[$n]) { $p.PSObject.Properties.Remove($n) } }
+        if (-not $avecServeur) { $p; continue }
+        Set-IdPack $p
+        $copie = [ordered]@{}
+        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne 'lien') { $copie[$pr.Name] = $pr.Value } }
+        [pscustomobject]$copie
+    })
+    if ($avecServeur) { Save-LiensLocaux (Get-LiensPublics) }
+    Set-Prop $Script:Cfg 'packs' $publics
     Set-Prop $Script:Cfg 'actus' @($Script:ListeActus.ToArray())
     $json = $Script:Cfg | ConvertTo-Json -Depth 8
     # ConvertTo-Json (PowerShell 5) échappe certains caractères : on les remet lisibles
@@ -91,6 +104,148 @@ function Set-Modifie {
     if ($Script:Chargement) { return }
     $Script:Modifie = $true
     Update-EtatPublication
+}
+
+# ---------------------------------------------------------------- Packs perso (serveur privé)
+# Les packs perso ne vont jamais dans packs.json (public) : ils sont envoyés au Worker Cloudflare,
+# qui ne les montre qu'aux comptes Discord autorisés. La clé admin reste sur ce PC, chiffrée pour ta session Windows.
+
+$Script:FichierReglagesStudio = Join-Path $env:APPDATA '7734Studio\reglages.json'
+
+function Get-CleAdmin {
+    if (-not (Test-Path -LiteralPath $Script:FichierReglagesStudio)) { return '' }
+    try {
+        $r = Get-Content -LiteralPath $Script:FichierReglagesStudio -Raw | ConvertFrom-Json
+        if (-not $r.cle_admin) { return '' }
+        $sec = ConvertTo-SecureString $r.cle_admin
+        $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    } catch { return '' }
+}
+
+function Set-CleAdmin([string]$Cle) {
+    [IO.Directory]::CreateDirectory((Split-Path $Script:FichierReglagesStudio)) | Out-Null
+    $chiffre = if ($Cle) { ConvertTo-SecureString $Cle -AsPlainText -Force | ConvertFrom-SecureString } else { '' }
+    @{ cle_admin = $chiffre } | ConvertTo-Json | Set-Content -LiteralPath $Script:FichierReglagesStudio -Encoding UTF8
+}
+
+function Test-ServeurPerso { return [bool]([string]$Script:Cfg.serveur) -and [bool](Get-CleAdmin) }
+
+function Invoke-AdminServeur([string]$Methode, $Corps = $null) {
+    $req = [Net.HttpWebRequest]::Create(([string]$Script:Cfg.serveur).TrimEnd('/') + '/admin/packs')
+    $req.Method = $Methode
+    $req.UserAgent = '7734-Studio'
+    $req.Timeout = 10000
+    $req.Headers['X-Cle-Admin'] = Get-CleAdmin
+    if ($null -ne $Corps) {
+        $octets = [Text.Encoding]::UTF8.GetBytes($Corps)
+        $req.ContentType = 'application/json; charset=utf-8'
+        $req.ContentLength = $octets.Length
+        $f = $req.GetRequestStream(); $f.Write($octets, 0, $octets.Length); $f.Close()
+    }
+    try { $rep = $req.GetResponse() } catch [Net.WebException] {
+        $r = $_.Exception.Response
+        if ($r -and [int]$r.StatusCode -eq 403) { throw 'Clé admin refusée par le serveur. Vérifie-la dans Réglages.' }
+        throw "Serveur des packs perso injoignable : $($_.Exception.Message)"
+    }
+    try { return (New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $rep.Close() }
+}
+
+$Script:FichierLiensStudio = Join-Path $env:APPDATA '7734Studio\liens.json'
+
+function Read-LiensLocaux {
+    # Copie privée des liens de mes packs (sur ce PC uniquement) : rien n'est perdu si le Studio est fermé sans publier
+    $res = @{}
+    if (Test-Path -LiteralPath $Script:FichierLiensStudio) {
+        try { $o = Get-Content -LiteralPath $Script:FichierLiensStudio -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($pr in $o.PSObject.Properties) { $res[$pr.Name] = [string]$pr.Value } } catch { }
+    }
+    return $res
+}
+
+function Save-LiensLocaux($Liens) {
+    [IO.Directory]::CreateDirectory((Split-Path $Script:FichierLiensStudio)) | Out-Null
+    [IO.File]::WriteAllText($Script:FichierLiensStudio, ([pscustomobject]$Liens | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+}
+
+function Set-IdPack($Pack) {
+    # Identifiant stable d'un pack : relie le catalogue public (packs.json) à son lien gardé sur le serveur
+    if ([string]$Pack.id) { return }
+    $base = Get-Slug ([string]$Pack.nom); $id = $base; $n = 2
+    while (@($Script:ListePacks | Where-Object { $_ -ne $Pack -and [string]$_.id -eq $id }).Count -gt 0) { $id = "$base-$n"; $n++ }
+    Set-Prop $Pack 'id' $id
+}
+
+function Get-LiensPublics {
+    # Lien de chaque pack du catalogue : celui du Studio, sinon celui déjà sur le serveur
+    $liens = @{}
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso })) {
+        Set-IdPack $p
+        $l = [string]$p.lien
+        if (-not $l -and $Script:LiensServeur -and $Script:LiensServeur.ContainsKey([string]$p.id)) { $l = $Script:LiensServeur[[string]$p.id] }
+        if ($l) { $liens[[string]$p.id] = $l }
+    }
+    return $liens
+}
+
+function Read-PacksPerso {
+    # Ajoute les packs perso du serveur à la liste et remet les liens de mes packs pour l'édition.
+    # Sans lecture réussie, on ne renverra jamais rien au serveur
+    $Script:PersoCharges = $false
+    $Script:ErreurPerso = $null
+    $Script:LiensServeur = @{}
+    $locaux = Read-LiensLocaux
+    if (Test-ServeurPerso) {
+        try {
+            $d = Invoke-AdminServeur 'GET' | ConvertFrom-Json
+            foreach ($p in @($d.packs)) {
+                if (-not $p) { continue }
+                Set-Prop $p 'perso' $true
+                $null = $Script:ListePacks.Add($p)
+            }
+            if ($d.liens) { foreach ($pr in $d.liens.PSObject.Properties) { $Script:LiensServeur[$pr.Name] = [string]$pr.Value } }
+            $Script:PersoCharges = $true
+        } catch { $Script:ErreurPerso = [string]$_ }
+    }
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso -and -not $_.lien -and $_.id })) {
+        $id = [string]$p.id
+        $l = if ($locaux.ContainsKey($id)) { $locaux[$id] } elseif ($Script:LiensServeur.ContainsKey($id)) { $Script:LiensServeur[$id] } else { '' }
+        if ($l) { Set-Prop $p 'lien' $l }
+    }
+}
+
+function Get-JsonServeur {
+    $liste = foreach ($p in @($Script:ListePacks | Where-Object { $_.perso })) {
+        $copie = [ordered]@{}
+        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne 'perso') { $copie[$pr.Name] = $pr.Value } }
+        $copie['proprietaires'] = @($p.proprietaires | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        [pscustomobject]$copie
+    }
+    $jsonPacks = ConvertTo-Json @($liste) -Depth 8
+    if (-not $jsonPacks -or $jsonPacks -eq 'null') { $jsonPacks = '[]' }
+    if (-not $jsonPacks.TrimStart().StartsWith('[')) { $jsonPacks = "[$jsonPacks]" }   # un seul pack : PowerShell 5 n'écrit pas de tableau
+    $jsonLiens = [pscustomobject](Get-LiensPublics) | ConvertTo-Json -Compress
+    if (-not $jsonLiens -or $jsonLiens -eq 'null') { $jsonLiens = '{}' }
+    return '{"packs":' + $jsonPacks + ',"liens":' + $jsonLiens + '}'
+}
+
+function Send-PacksPerso {
+    # Renvoie le nombre de packs perso envoyés, ou -1 si rien n'a été envoyé (serveur non configuré et aucun pack perso)
+    $nb = @($Script:ListePacks | Where-Object { $_.perso }).Count
+    if (-not (Test-ServeurPerso)) {
+        if ($nb -gt 0) { throw 'Des packs perso existent mais le serveur n''est pas configuré : renseigne l''adresse et la clé admin dans Réglages.' }
+        return -1
+    }
+    if (-not $Script:PersoCharges) {
+        # Liste du serveur pas encore lue : on la lit d'abord pour ne rien écraser
+        $nouveaux = @($Script:ListePacks | Where-Object { $_.perso })
+        foreach ($p in $nouveaux) { $Script:ListePacks.Remove($p) }
+        Read-PacksPerso
+        foreach ($p in $nouveaux) { $null = $Script:ListePacks.Add($p) }
+        if (-not $Script:PersoCharges) { throw "Impossible de lire les packs perso du serveur, rien n'a été envoyé. $($Script:ErreurPerso)" }
+    }
+    $null = Invoke-AdminServeur 'PUT' (Get-JsonServeur)
+    $Script:LiensServeur = Get-LiensPublics
+    return @($Script:ListePacks | Where-Object { $_.perso }).Count
 }
 
 function ConvertTo-DateSortie([string]$Texte) {
@@ -417,9 +572,18 @@ $Script:Xaml = @'
                 <ListBox.ItemTemplate>
                   <DataTemplate>
                     <StackPanel>
-                      <TextBlock Text="{Binding nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                      <DockPanel>
+                        <!-- Pastille PERSO : pack privé, visible seulement par les comptes Discord autorisés -->
+                        <Border x:Name="Pastille" DockPanel.Dock="Right" CornerRadius="6" Padding="6,1,6,2" Background="#335E8BFF" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+                          <TextBlock Text="PERSO" FontSize="9.5" FontWeight="Bold" Foreground="#8EB4FF"/>
+                        </Border>
+                        <TextBlock Text="{Binding nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
+                      </DockPanel>
                       <TextBlock Text="{Binding taille}" FontSize="11" Foreground="White" Opacity="0.55"/>
                     </StackPanel>
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding perso}" Value="True"><Setter TargetName="Pastille" Property="Visibility" Value="Visible"/></DataTrigger>
+                    </DataTemplate.Triggers>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
@@ -427,6 +591,23 @@ $Script:Xaml = @'
           </DockPanel>
           <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="FormPack" Margin="0,0,12,0">
+              <!-- Pack perso : rangé sur le serveur privé, pas dans packs.json -->
+              <Border x:Name="CartePerso" CornerRadius="12" Background="{StaticResource Carte}" Padding="16,12" Margin="0,0,0,16">
+                <StackPanel>
+                  <Grid>
+                    <StackPanel>
+                      <TextBlock Text="Pack perso (privé)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                      <TextBlock x:Name="TxtPersoAide" Text="Visible seulement par les comptes Discord ci-dessous. Couper l'interrupteur le rend gratuit pour tous les membres du serveur Discord." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,60,0"/>
+                    </StackPanel>
+                    <CheckBox x:Name="ChkPerso" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                  </Grid>
+                  <StackPanel x:Name="ZoneProprietaires" Visibility="Collapsed" Margin="0,12,0,0">
+                    <TextBlock Text="Identifiants Discord autorisés" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                    <TextBox x:Name="TxtProprietaires" Style="{StaticResource Champ}"/>
+                    <TextBlock Style="{StaticResource Aide}" Text="Séparés par des virgules. La personne trouve son identifiant dans 7734 : carte compte en bas à gauche, « Copier mon ID Discord »."/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
               <TextBlock Text="Nom" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
               <TextBox x:Name="TxtNom" Style="{StaticResource Champ}"/>
               <TextBlock Text="Description" Style="{StaticResource Etiquette}"/>
@@ -689,6 +870,22 @@ $Script:Xaml = @'
               </Grid>
             </Border>
 
+            <TextBlock Text="PACKS PERSO (CONNEXION DISCORD)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
+            <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
+              <StackPanel>
+                <TextBlock Text="Adresse du serveur" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                <TextBox x:Name="TxtServeur" Style="{StaticResource Champ}"/>
+                <TextBlock Style="{StaticResource Aide}" Text="Adresse du Worker Cloudflare (ex. https://7734-packs.ton-nom.workers.dev). Vide = pas de connexion Discord dans l'appli."/>
+                <TextBlock Text="Clé admin" Style="{StaticResource Etiquette}"/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <PasswordBox x:Name="TxtCleAdmin" Background="#2C2C2E" Foreground="#F5F5F7" BorderThickness="0" Padding="12,9" FontSize="13"/>
+                  <Button x:Name="BtnTesterServeur" Grid.Column="1" Style="{StaticResource Secondaire}" Content="Tester" Margin="10,0,0,0"/>
+                </Grid>
+                <TextBlock x:Name="TxtServeurInfo" Style="{StaticResource Aide}" Text="Gardée seulement sur ce PC (jamais publiée sur GitHub). C'est la valeur CLE_ADMIN du Worker."/>
+              </StackPanel>
+            </Border>
+
             <TextBlock Text="NOUVELLE VERSION DE L'APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,30,0,8"/>
             <Border CornerRadius="14" Background="{StaticResource Carte}" Padding="18,16">
               <StackPanel>
@@ -787,6 +984,9 @@ function Show-PackForm {
     $C.TxtTaille.Text = [string]$p.taille
     $C.TxtVersion.Text = [string]$p.version
     $C.ChkGta.IsChecked = [bool]$p.dossier_gta
+    $C.ChkPerso.IsChecked = [bool]$p.perso
+    $C.ZoneProprietaires.Visibility = if ($p.perso) { 'Visible' } else { 'Collapsed' }
+    $C.TxtProprietaires.Text = (@($p.proprietaires | Where-Object { $_ }) -join ', ')
     $C.TxtVerif.Text = 'Collez le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule.'
     Set-Image $C.ImgCouv ([string]$p.image)
     Show-ComparaisonsStudio
@@ -1110,7 +1310,7 @@ function Show-Une {
     $une = $Script:Cfg.a_la_une
     $C.ChoixUne.Children.Clear()
     $style = $Script:Fenetre.FindResource('Segment')
-    foreach ($p in $Script:ListePacks) {
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso })) {   # un pack perso ne peut pas être « à la une »
         $rb = New-Object Windows.Controls.RadioButton
         $rb.Style = $style; $rb.GroupName = 'une'; $rb.Content = [string]$p.nom; $rb.Tag = [string]$p.nom
         $rb.Margin = New-Object Windows.Thickness(0, 0, 6, 6)
@@ -1225,11 +1425,14 @@ function Invoke-Publication {
     $C.BtnPublier.Content = 'Publication…'
     Invoke-Rafraichir
     try {
+        # Packs perso d'abord (serveur privé) : en cas d'échec, rien n'est publié sur GitHub
+        $nbPerso = Send-PacksPerso
         $null = Invoke-Git @('add', 'packs.json', 'images')
         $enAttente = @(& git diff --cached --name-only 2>$null)
         if ($enAttente.Count -eq 0) {
             $Script:Modifie = $false; Update-EtatPublication
-            $null = Show-Alerte 'Rien de nouveau' 'Le contenu en ligne est déjà à jour.'
+            if ($nbPerso -ge 0) { $null = Show-Alerte 'Serveur à jour' "Liens de tes packs et packs perso ($nbPerso) bien reçus par le serveur. Le reste du contenu était déjà en ligne." }
+            else { $null = Show-Alerte 'Rien de nouveau' 'Le contenu en ligne est déjà à jour.' }
             return
         }
         $null = Invoke-Git @('commit', '-m', 'Mise à jour du contenu (packs, actualités, sondage)')
@@ -1268,7 +1471,7 @@ function Start-Studio {
             'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
             'BtnCreerForm', 'TxtLienForm', 'BtnLireForm', 'TxtFormInfo', 'TxtLienCsv', 'BtnTesterCsv', 'TxtCsvInfo',
-            'PageReglages', 'TxtDiscord', 'ChkDecorations', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
+            'PageReglages', 'TxtDiscord', 'ChkDecorations', 'CartePerso', 'TxtPersoAide', 'ChkPerso', 'ZoneProprietaires', 'TxtProprietaires', 'TxtServeur', 'TxtCleAdmin', 'BtnTesterServeur', 'TxtServeurInfo', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
             'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
@@ -1325,6 +1528,29 @@ function Start-Studio {
     $C.TxtTaille.Add_TextChanged({ Set-ChampPack 'taille' $Script:S.TxtTaille.Text; if (-not $Script:Chargement) { $Script:S.LstPacks.Items.Refresh() } })
     $C.TxtVersion.Add_TextChanged({ Set-ChampPack 'version' $Script:S.TxtVersion.Text.Trim() })
     $C.ChkGta.Add_Click({ Set-ChampPack 'dossier_gta' ([bool]$Script:S.ChkGta.IsChecked) })
+    $C.ChkPerso.Add_Click({
+        $C = $Script:S
+        $p = $C.LstPacks.SelectedItem
+        if (-not $p) { return }
+        if ($C.ChkPerso.IsChecked) {
+            Set-ChampPack 'perso' $true
+            if (-not $p.PSObject.Properties['proprietaires']) { Set-ChampPack 'proprietaires' @() }
+            if (-not (Test-ServeurPerso)) { $null = Show-Alerte 'Serveur à configurer' 'Pour envoyer ce pack perso, renseigne l''adresse du serveur et la clé admin dans Réglages.' }
+        } else {
+            # Rendre public : seulement avec l'accord de la personne
+            if (-not (Show-Alerte "Rendre « $($p.nom) » gratuit pour les membres ?" 'Il rejoindra ton catalogue : gratuit pour tous les membres du serveur Discord après publication. Vérifie d''abord que la personne pour qui il a été fait est d''accord.' $true 'Rendre gratuit')) {
+                $C.ChkPerso.IsChecked = $true; return
+            }
+            Set-ChampPack 'perso' $false
+        }
+        $C.ZoneProprietaires.Visibility = if ($C.ChkPerso.IsChecked) { 'Visible' } else { 'Collapsed' }
+        $C.LstPacks.Items.Refresh()
+    })
+    $C.TxtProprietaires.Add_TextChanged({
+        # Identifiants Discord : uniquement des chiffres (17 à 20 en général), séparés par des virgules ou des espaces
+        $ids = @([regex]::Matches($Script:S.TxtProprietaires.Text, '\d{5,25}') | ForEach-Object { $_.Value } | Select-Object -Unique)
+        Set-ChampPack 'proprietaires' $ids
+    })
     $C.BtnVerifier.Add_Click({
         $C = $Script:S
         $C.TxtVerif.Text = 'Vérification…'; Invoke-Rafraichir
@@ -1449,6 +1675,24 @@ function Start-Studio {
     # Absent ou vrai = décorations actives pendant les fêtes ; faux = coupées
     $C.ChkDecorations.IsChecked = -not ($Script:Cfg.PSObject.Properties['decorations'] -and $Script:Cfg.decorations -eq $false)
     $C.ChkDecorations.Add_Click({ Set-Prop $Script:Cfg 'decorations' ([bool]$Script:S.ChkDecorations.IsChecked); Set-Modifie })
+    # Packs perso : adresse publique (packs.json) + clé admin locale (chiffrée, jamais publiée)
+    $C.TxtServeur.Text = [string]$Script:Cfg.serveur
+    $C.TxtServeur.Add_TextChanged({ if (-not $Script:Chargement) { Set-Prop $Script:Cfg 'serveur' $Script:S.TxtServeur.Text.Trim(); Set-Modifie } })
+    $C.TxtCleAdmin.Password = Get-CleAdmin
+    $C.TxtCleAdmin.Add_PasswordChanged({ Set-CleAdmin $Script:S.TxtCleAdmin.Password })
+    if ($Script:ErreurPerso) { $C.TxtServeurInfo.Text = "Packs perso non chargés : $($Script:ErreurPerso)" }
+    $C.BtnTesterServeur.Add_Click({
+        $C = $Script:S
+        $C.TxtServeurInfo.Text = 'Test…'; Invoke-Rafraichir
+        try {
+            $d = Invoke-AdminServeur 'GET' | ConvertFrom-Json; $n = @($d.packs | Where-Object { $_ }).Count
+            $C.TxtServeurInfo.Text = "✓ Serveur joignable et clé admin acceptée : $n pack$(if ($n -gt 1) { 's' }) perso enregistré$(if ($n -gt 1) { 's' })."
+            if (-not $Script:PersoCharges) {
+                # Première connexion réussie : on charge les packs perso dans la liste
+                Read-PacksPerso; Update-ListePacks 0
+            }
+        } catch { $C.TxtServeurInfo.Text = '✗ ' + [string]$_ }
+    })
     $version = (Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
     $C.TxtVersionActuelle.Text = "Version actuelle : $version"
     $v = [version]$version
@@ -1485,6 +1729,14 @@ function Start-Studio {
     Show-Sondage
     $C.Nav.SelectedIndex = 0
     if ($CapturePage) { $i = [array]::IndexOf(@($Script:Pages | ForEach-Object { $_.Page }), $CapturePage); if ($i -ge 0) { $C.Nav.SelectedIndex = $i } }
+    # Quelque chose à publier dès l'ouverture : liens encore dans packs.json alors que le serveur est configuré
+    # (migration), ou packs.json modifié sur ce PC sans avoir été publié
+    if (-not $Capture) {
+        $migration = (Test-ServeurPerso) -and @($Script:Cfg.packs | Where-Object { $_.lien }).Count -gt 0
+        $nonPublie = $false
+        try { $nonPublie = @(& git -C $PSScriptRoot status --porcelain -- packs.json 2>$null).Count -gt 0 } catch { }
+        if ($migration -or $nonPublie) { $Script:Modifie = $true }
+    }
     Update-EtatPublication
 
     if ($Capture) {
