@@ -93,6 +93,18 @@
                       "dossier_gta":  false,
                       "performance":  "leger",
                       "id":  "pack-opti-realiste"
+                  },
+                  {
+                      "nom":  "PACK CUSTOM ZEVOX",
+                      "version":  "1.0",
+                      "taille":  "604,9 Mo",
+                      "description":  "PACK OPTI FPS + LEGIT DIAMOND CITY",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  false,
+                      "performance":  "leger",
+                      "id":  "pack-custom-zevox"
                   }
               ],
     "actus":  [
