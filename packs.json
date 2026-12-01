@@ -121,5 +121,8 @@
                      "pack":  "California",
                      "libelle":  "PACK DECEMBRE 2026"
                  },
-    "serveur":  "https://7734-packs.galerneau-romanpro.workers.dev"
+    "serveur":  "https://7734-packs.galerneau-romanpro.workers.dev",
+    "prochain_pack":  {
+                          "titre":  "PACK NOEL"
+                      }
 }
