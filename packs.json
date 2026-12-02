@@ -114,7 +114,7 @@
                       "image":  "",
                       "avant":  "",
                       "apres":  "",
-                      "dossier_gta":  false,
+                      "dossier_gta":  true,
                       "sortie":  "brouillon",
                       "performance":  "moyen",
                       "galerie":  [
@@ -123,6 +123,19 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-3.png"
                                   ],
                       "id":  "pack-winter-1"
+                  },
+                  {
+                      "nom":  "PACK WINTER #2",
+                      "version":  "1.0",
+                      "taille":  "3,3 Go",
+                      "description":  "",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  true,
+                      "sortie":  "brouillon",
+                      "performance":  "lourd",
+                      "id":  "pack-winter-2"
                   }
               ],
     "actus":  [
