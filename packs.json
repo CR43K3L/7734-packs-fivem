@@ -105,6 +105,24 @@
                       "dossier_gta":  false,
                       "performance":  "leger",
                       "id":  "pack-custom-zevox"
+                  },
+                  {
+                      "nom":  "PACK WINTER #1",
+                      "version":  "1.0",
+                      "taille":  "3,99 Go",
+                      "description":  "",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  false,
+                      "sortie":  "brouillon",
+                      "performance":  "moyen",
+                      "galerie":  [
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-1.png",
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-2.png",
+                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-3.png"
+                                  ],
+                      "id":  "pack-winter-1"
                   }
               ],
     "actus":  [
