@@ -95,18 +95,6 @@
                       "id":  "pack-opti-realiste"
                   },
                   {
-                      "nom":  "PACK CUSTOM ZEVOX",
-                      "version":  "1.0",
-                      "taille":  "604,9 Mo",
-                      "description":  "PACK OPTI DIAMOND LEGIT ",
-                      "image":  "",
-                      "avant":  "",
-                      "apres":  "",
-                      "dossier_gta":  false,
-                      "performance":  "leger",
-                      "id":  "pack-custom-zevox"
-                  },
-                  {
                       "nom":  "PACK WINTER #1",
                       "version":  "1.0",
                       "taille":  "3,99 Go",
@@ -136,6 +124,18 @@
                       "sortie":  "brouillon",
                       "performance":  "lourd",
                       "id":  "pack-winter-2"
+                  },
+                  {
+                      "nom":  "PACK CUSTOM ZEVOX",
+                      "version":  "1.0",
+                      "taille":  "604,9 Mo",
+                      "description":  "PACK OPTI DIAMOND LEGIT ",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  false,
+                      "performance":  "leger",
+                      "id":  "pack-custom-zevox"
                   }
               ],
     "actus":  [
