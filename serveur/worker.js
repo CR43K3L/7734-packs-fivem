@@ -20,6 +20,7 @@ const DISCORD_JETON = 'https://discord.com/api/oauth2/token';
 const DISCORD_API = 'https://discord.com/api/v10';
 const CLE_KV_PACKS = 'packs_perso';
 const CLE_KV_LIENS = 'liens';
+const CLE_KV_SORTIES = 'sorties';
 const DUREE_SESSION = 30 * 24 * 3600;   // 30 jours
 const DUREE_ETAT = 10 * 60;             // 10 minutes pour se connecter
 const REVERIFICATION = 12 * 3600;       // appartenance au serveur revérifiée toutes les 12 h
@@ -110,9 +111,22 @@ function page(titre, texte, statut = 200) {
   return new Response(html, { status: statut, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+const estObjet = o => o && typeof o === 'object' && !Array.isArray(o);
+
 async function lireDonnees(env) {
-  const [packs, liens] = await Promise.all([env.PACKS.get(CLE_KV_PACKS, 'json'), env.PACKS.get(CLE_KV_LIENS, 'json')]);
-  return { packs: Array.isArray(packs) ? packs : [], liens: liens && typeof liens === 'object' && !Array.isArray(liens) ? liens : {} };
+  const [packs, liens, sorties] = await Promise.all([
+    env.PACKS.get(CLE_KV_PACKS, 'json'), env.PACKS.get(CLE_KV_LIENS, 'json'), env.PACKS.get(CLE_KV_SORTIES, 'json'),
+  ]);
+  return { packs: Array.isArray(packs) ? packs : [], liens: estObjet(liens) ? liens : {}, sorties: estObjet(sorties) ? sorties : {} };
+}
+
+// Sortie programmée depuis 7734 Studio : '' = déjà sorti, 'brouillon' = caché, sinon date ISO avec fuseau.
+// Avant la date, ni le pack perso ni le lien d'un de mes packs ne sont donnés (même à une appli modifiée).
+function estSorti(sortie) {
+  if (!sortie) return true;
+  if (sortie === 'brouillon') return false;
+  const t = Date.parse(sortie);
+  return !Number.isNaN(t) && t <= Date.now();
 }
 
 // ---- Discord
@@ -208,11 +222,12 @@ async function packsDuJoueur(request, env) {
   if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
   const { session, membre, nouveauJeton } = s;
 
-  const { packs, liens } = await lireDonnees(env);
+  const { packs, liens, sorties } = await lireDonnees(env);
   const siens = packs
-    .filter(p => Array.isArray(p.proprietaires) && p.proprietaires.map(String).includes(session.id))
+    .filter(p => Array.isArray(p.proprietaires) && p.proprietaires.map(String).includes(session.id) && estSorti(p.sortie))
     .map(({ proprietaires, ...reste }) => reste);   // la liste des autres propriétaires n'est jamais envoyée
-  const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liens : {} };
+  const liensSortis = Object.fromEntries(Object.entries(liens).filter(([id]) => estSorti(sorties[id])));
+  const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liensSortis : {} };
   if (nouveauJeton) reponse.jeton = nouveauJeton;
   return json(reponse);
 }
@@ -279,6 +294,50 @@ async function adminAvis(request, url, env) {
   return json(resumeAvis(liste));
 }
 
+// ---- Commande de pack perso : formulaire de l'appli -> salon Discord (webhook DISCORD_WEBHOOK_COMMANDES)
+
+const DELAI_COMMANDE = 30 * 60;   // une demande par compte toutes les 30 min (anti-spam)
+const champ = (d, k, max) => (typeof (d && d[k]) === 'string' ? d[k].replace(/[`@]/g, '').trim().slice(0, max) : '');
+
+async function commande(request, env) {
+  if (request.method !== 'POST') return json({ erreur: 'METHODE' }, 405);
+  if (!env.DISCORD_WEBHOOK_COMMANDES) return json({ erreur: 'COMMANDES_FERMEES' }, 503);
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  let d;
+  try { d = await request.json(); } catch { return json({ erreur: 'JSON_INVALIDE', ...extra }, 400); }
+  const ambiance = champ(d, 'ambiance', 80), style = champ(d, 'style', 40), fps = champ(d, 'fps', 40), message = champ(d, 'message', 1000);
+  if (!ambiance || !message) return json({ erreur: 'CHAMPS_MANQUANTS', ...extra }, 400);
+  const cle = 'commande:' + s.session.id;
+  if (await env.PACKS.get(cle)) return json({ erreur: 'TROP_TOT', ...extra }, 429);
+
+  const r = await fetch(env.DISCORD_WEBHOOK_COMMANDES, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: '7734 Commandes',
+      allowed_mentions: { parse: [] },   // la mention s'affiche (lien vers le profil) sans notifier personne
+      embeds: [{
+        title: 'Nouvelle demande de pack perso',
+        color: 0x5865F2,
+        fields: [
+          { name: 'Joueur', value: `<@${s.session.id}> (${s.session.nom})\nID : ${s.session.id}`, inline: false },
+          { name: 'Nom du pack', value: ambiance, inline: true },
+          { name: 'Style', value: style || '-', inline: true },
+          { name: 'FPS', value: fps || '-', inline: true },
+          { name: 'Membre du serveur', value: s.membre ? 'Oui' : 'Non', inline: true },
+          { name: 'Message', value: message, inline: false },
+        ],
+        timestamp: new Date().toISOString(),
+      }],
+    }),
+  });
+  if (!r.ok) return json({ erreur: 'DISCORD', ...extra }, 502);
+  await env.PACKS.put(cle, '1', { expirationTtl: DELAI_COMMANDE });
+  return json({ ok: true, ...extra });
+}
+
 async function admin(request, env) {
   if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
   if (request.method === 'GET') return json(await lireDonnees(env));
@@ -287,8 +346,13 @@ async function admin(request, env) {
     try { d = await request.json(); } catch { return json({ erreur: 'JSON_INVALIDE' }, 400); }
     const packsOk = d && Array.isArray(d.packs) && d.packs.every(p => p && typeof p.nom === 'string' && Array.isArray(p.proprietaires));
     const liensOk = d && d.liens && typeof d.liens === 'object' && !Array.isArray(d.liens) && Object.values(d.liens).every(v => typeof v === 'string');
-    if (!packsOk || !liensOk) return json({ erreur: 'FORMAT_INVALIDE' }, 400);
-    await Promise.all([env.PACKS.put(CLE_KV_PACKS, JSON.stringify(d.packs)), env.PACKS.put(CLE_KV_LIENS, JSON.stringify(d.liens))]);
+    const sorties = d && d.sorties !== undefined ? d.sorties : {};
+    const sortiesOk = estObjet(sorties) && Object.values(sorties).every(v => typeof v === 'string');
+    if (!packsOk || !liensOk || !sortiesOk) return json({ erreur: 'FORMAT_INVALIDE' }, 400);
+    await Promise.all([
+      env.PACKS.put(CLE_KV_PACKS, JSON.stringify(d.packs)), env.PACKS.put(CLE_KV_LIENS, JSON.stringify(d.liens)),
+      env.PACKS.put(CLE_KV_SORTIES, JSON.stringify(sorties)),
+    ]);
     return json({ ok: true, packs: d.packs.length, liens: Object.keys(d.liens).length });
   }
   return json({ erreur: 'METHODE' }, 405);
@@ -304,6 +368,7 @@ export default {
       if (url.pathname === '/admin/packs') return await admin(request, env);
       if (url.pathname === '/avis') return await avis(request, url, env);
       if (url.pathname === '/admin/avis') return await adminAvis(request, url, env);
+      if (url.pathname === '/commande') return await commande(request, env);
       if (url.pathname === '/') return json({ service: '7734 packs perso', ok: true });
       return json({ erreur: 'INTROUVABLE' }, 404);
     } catch (e) {

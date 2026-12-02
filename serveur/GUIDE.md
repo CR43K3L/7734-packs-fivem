@@ -81,11 +81,35 @@ Vérification : ouvre l'adresse du Worker dans ton navigateur, tu dois voir `{"s
 Pour qu'ils ne servent plus, remets tes packs en ligne sur Google Drive (nouveaux fichiers, donc nouveaux liens),
 colle les nouveaux liens dans 7734 Studio, puis supprime ou rends privés les anciens fichiers sur Drive.
 
+## 8. Recevoir les commandes de packs perso (facultatif)
+
+Dans l'appli, Communauté > **Commander un pack perso** envoie la demande dans un salon de ton Discord.
+
+1. Discord : crée un salon privé (ex. `#commandes`), puis **Modifier le salon** > **Intégrations** > **Webhooks** >
+   **Nouveau webhook** > **Copier l'URL du webhook**.
+2. Cloudflare : Worker `7734-packs` > **Settings** > **Variables and Secrets** > **Add** :
+   `DISCORD_WEBHOOK_COMMANDES`, type **Secret**, valeur = l'URL copiée. Puis **Deploy**.
+
+Chaque demande arrive avec le pseudo du joueur, son identifiant (à coller dans 7734 Studio pour lui attribuer le pack),
+le nom du pack, le style, la priorité FPS et son message. Une demande par compte toutes les 30 minutes au maximum.
+Sans ce réglage, l'appli affiche « Commandes fermées ».
+
 ## Utilisation au quotidien
 
 **Mes packs :** comme avant dans 7734 Studio (lien Google Drive, image, etc.), puis **Publier**.
 Dans l'appli, un joueur clique sur Installer : s'il n'est pas connecté ou pas membre du serveur, l'appli lui explique
 quoi faire : se connecter avec Discord. Un compte qui n'est pas membre du serveur voit simplement que c'est réservé aux membres (aucune invitation proposée).
+
+**Préparer un pack à l'avance :** dans 7734 Studio, carte **Sortie** du pack :
+
+- **Brouillon** : caché aux joueurs tant que tu ne le passes pas sur **Maintenant** (puis **Publier**).
+- **Programmé** : choisis la date et l'heure, puis **Publier** tout de suite. Le pack (et une actualité programmée
+  de la même façon) apparaît tout seul dans l'appli à l'heure dite, avec une notification.
+  **Le mettre à la une à sa sortie** en fait aussi le pack du mois à ce moment-là.
+- Le serveur ne donne le lien Google Drive qu'à partir de la date de sortie (même pour un pack perso programmé).
+  Ça demande la version de `worker.js` qui gère les sorties : recolle-la dans Cloudflare (**Edit code**, puis **Deploy**).
+- Le nom, l'image et la description d'un pack programmé restent lisibles dans `packs.json` sur GitHub avant sa
+  sortie : n'y mets rien que tu veux garder secret jusqu'au jour J.
 
 **Packs perso :**
 

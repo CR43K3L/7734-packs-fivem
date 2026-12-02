@@ -55,6 +55,7 @@ function Read-Contenu {
     foreach ($p in $Script:ListePacks) { Set-Prop $p '_apercu' ([string](Get-CheminImageLocal ([string]$p.image))) }   # aperçu des affiches, jamais enregistré
     $Script:ListeActus = New-Object Collections.ArrayList
     foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
+    Update-LibellesSortie   # pastilles « BROUILLON » / « LE 01/01 18:00 », jamais enregistrées
 }
 
 function Save-Contenu([switch]$Forcer) {
@@ -69,12 +70,18 @@ function Save-Contenu([switch]$Forcer) {
         if ($avecServeur) { Set-IdPack $p }
         # Copie sans l'aperçu local (_apercu, affichage seulement) ni, avec le serveur, le lien Google Drive
         $copie = [ordered]@{}
-        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne '_apercu' -and -not ($avecServeur -and $pr.Name -eq 'lien')) { $copie[$pr.Name] = $pr.Value } }
+        foreach ($pr in $p.PSObject.Properties) { if (-not $pr.Name.StartsWith('_') -and -not ($avecServeur -and $pr.Name -eq 'lien')) { $copie[$pr.Name] = $pr.Value } }
         [pscustomobject]$copie
     })
     if ($avecServeur) { Save-LiensLocaux (Get-LiensPublics) }
     Set-Prop $Script:Cfg 'packs' $publics
-    Set-Prop $Script:Cfg 'actus' @($Script:ListeActus.ToArray())
+    # Actualités sans les champs d'affichage du Studio (_sortie)
+    $actus = @(foreach ($a in $Script:ListeActus) {
+        $copie = [ordered]@{}
+        foreach ($pr in $a.PSObject.Properties) { if (-not $pr.Name.StartsWith('_')) { $copie[$pr.Name] = $pr.Value } }
+        [pscustomobject]$copie
+    })
+    Set-Prop $Script:Cfg 'actus' $actus
     $json = $Script:Cfg | ConvertTo-Json -Depth 8
     # ConvertTo-Json (PowerShell 5) échappe certains caractères : on les remet lisibles
     $json = $json -replace '\\u0027', "'" -replace '\\u0026', '&' -replace '\\u003c', '<' -replace '\\u003e', '>'
@@ -217,7 +224,7 @@ function Read-PacksPerso {
 function Get-JsonServeur {
     $liste = foreach ($p in @($Script:ListePacks | Where-Object { $_.perso })) {
         $copie = [ordered]@{}
-        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -notin 'perso', '_apercu') { $copie[$pr.Name] = $pr.Value } }
+        foreach ($pr in $p.PSObject.Properties) { if ($pr.Name -ne 'perso' -and -not $pr.Name.StartsWith('_')) { $copie[$pr.Name] = $pr.Value } }
         $copie['proprietaires'] = @($p.proprietaires | Where-Object { $_ } | ForEach-Object { [string]$_ })
         [pscustomobject]$copie
     }
@@ -226,7 +233,9 @@ function Get-JsonServeur {
     if (-not $jsonPacks.TrimStart().StartsWith('[')) { $jsonPacks = "[$jsonPacks]" }   # un seul pack : PowerShell 5 n'écrit pas de tableau
     $jsonLiens = [pscustomobject](Get-LiensPublics) | ConvertTo-Json -Compress
     if (-not $jsonLiens -or $jsonLiens -eq 'null') { $jsonLiens = '{}' }
-    return '{"packs":' + $jsonPacks + ',"liens":' + $jsonLiens + '}'
+    $jsonSorties = [pscustomobject](Get-SortiesPubliques) | ConvertTo-Json -Compress
+    if (-not $jsonSorties -or $jsonSorties -eq 'null') { $jsonSorties = '{}' }
+    return '{"packs":' + $jsonPacks + ',"liens":' + $jsonLiens + ',"sorties":' + $jsonSorties + '}'
 }
 
 function Send-PacksPerso {
@@ -255,6 +264,84 @@ function ConvertTo-DateSortie([string]$Texte) {
     $d = [datetime]::MinValue
     if ([datetime]::TryParseExact($Texte.Trim(), $formats, [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { return $d }
     return $null
+}
+
+# ---- Sorties programmées (packs et actualités)
+# Champ « sortie » : absent = sorti, 'brouillon' = caché, sinon date ISO avec fuseau (ex. 2027-01-01T18:00:00+01:00),
+# lue de la même façon par l'appli et par le serveur, quel que soit le fuseau du joueur.
+
+function ConvertTo-SortieIso([datetime]$Date) {
+    return ([DateTimeOffset]$Date).ToString("yyyy-MM-dd'T'HH:mm:sszzz", [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-ModeSortie($Objet) {
+    $v = [string]$Objet.sortie
+    if (-not $v) { return 'maintenant' }
+    if ($v -eq 'brouillon') { return 'brouillon' }
+    # Date passée : le pack est sorti, il s'affiche comme « Maintenant »
+    $d = Get-DateSortieObjet $Objet
+    if ($d -and $d -le (Get-Date)) { return 'maintenant' }
+    return 'date'
+}
+
+function Get-DateSortieObjet($Objet) {
+    $v = [string]$Objet.sortie
+    if (-not $v -or $v -eq 'brouillon') { return $null }
+    $d = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { return $d.LocalDateTime }
+    return $null
+}
+
+function Get-LibelleSortie($Objet) {
+    # Pastille affichée dans le Studio : vide une fois sorti
+    switch (Get-ModeSortie $Objet) {
+        'brouillon' { return 'BROUILLON' }
+        'date' {
+            $d = Get-DateSortieObjet $Objet
+            if (-not $d) { return 'DATE ?' }
+            if ($d -gt (Get-Date)) { return 'LE ' + $d.ToString('dd/MM HH:mm') }
+            return ''
+        }
+    }
+    return ''
+}
+
+function Update-LibellesSortie {
+    foreach ($p in $Script:ListePacks) { Set-Prop $p '_sortie' (Get-LibelleSortie $p) }
+    foreach ($a in $Script:ListeActus) { Set-Prop $a '_sortie' (Get-LibelleSortie $a) }
+}
+
+function Format-InfoSortie($Date) {
+    if (-not $Date) { return 'Date non reconnue. Format : 01/01/2027 18:00' }
+    if ($Date -le (Get-Date)) { return 'Date déjà passée : visible dès la publication.' }
+    return 'Sortie le ' + $Date.ToString('dddd d MMMM yyyy à HH:mm', $Script:Fr) + '. Tu peux publier dès maintenant.'
+}
+
+function Set-SortieObjet($Objet, [string]$Mode, [string]$TexteDate) {
+    # Renvoie la date retenue (mode « date »), ou $null si la date n'est pas reconnue (rien n'est changé)
+    switch ($Mode) {
+        'brouillon' { Set-Prop $Objet 'sortie' 'brouillon' }
+        'date' {
+            $d = ConvertTo-DateSortie $TexteDate
+            if (-not $d) { return $null }
+            Set-Prop $Objet 'sortie' (ConvertTo-SortieIso $d)
+            Set-Prop $Objet '_sortie' (Get-LibelleSortie $Objet)
+            return $d
+        }
+        default {
+            # Sortie immédiate d'un brouillon ou d'un pack programmé : on note l'heure de sortie
+            # (sert à « à la une à sa sortie »). Un pack déjà sorti garde sa date.
+            if ($Objet.PSObject.Properties['sortie'] -and (Get-ModeSortie $Objet) -ne 'maintenant') { Set-Prop $Objet 'sortie' (ConvertTo-SortieIso (Get-Date)) }
+        }
+    }
+    Set-Prop $Objet '_sortie' (Get-LibelleSortie $Objet)
+}
+
+function Get-SortiesPubliques {
+    # Pour le serveur : il ne donne le lien d'un de mes packs qu'à partir de sa sortie
+    $res = @{}
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso -and $_.sortie })) { Set-IdPack $p; $res[[string]$p.id] = [string]$p.sortie }
+    return $res
 }
 
 function Get-Slug([string]$Texte) {
@@ -640,18 +727,50 @@ $Script:Xaml = @'
                     <Border x:Name="Pastille" CornerRadius="7" Padding="7,2,7,3" Background="#CC1C2A4A" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed">
                       <TextBlock Text="PERSO" FontSize="10" FontWeight="Bold" Foreground="#8EB4FF"/>
                     </Border>
+                    <!-- Sortie programmée ou brouillon : caché aux joueurs jusque-là -->
+                    <Border x:Name="PastilleSortie" CornerRadius="7" Padding="7,2,7,3" Background="#E61C1C1E" BorderBrush="#FF9F0A" BorderThickness="1" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Top">
+                      <TextBlock Text="{Binding _sortie}" FontSize="10" FontWeight="Bold" Foreground="#FFB340"/>
+                    </Border>
                   </Grid>
                   <TextBlock Text="{Binding nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis" Margin="2,8,0,0"/>
                   <TextBlock Text="{Binding taille}" FontSize="11" Foreground="#98989F" Margin="2,1,0,0"/>
                 </StackPanel>
                 <DataTemplate.Triggers>
                   <DataTrigger Binding="{Binding perso}" Value="True"><Setter TargetName="Pastille" Property="Visibility" Value="Visible"/></DataTrigger>
+                  <DataTrigger Binding="{Binding _sortie}" Value=""><Setter TargetName="PastilleSortie" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                  <DataTrigger Binding="{Binding _sortie}" Value="{x:Null}"><Setter TargetName="PastilleSortie" Property="Visibility" Value="Collapsed"/></DataTrigger>
                 </DataTemplate.Triggers>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
           <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="FormPack" Margin="0,0,12,0" MaxWidth="980" HorizontalAlignment="Left">
+              <!-- Sortie : maintenant, brouillon (caché) ou programmée à une date -->
+              <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,0,0,16">
+                <StackPanel>
+                  <TextBlock Text="Sortie" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                  <TextBlock Text="Prépare le pack à l'avance et publie quand tu veux : il reste caché aux joueurs jusqu'à sa sortie, puis apparaît tout seul (avec une notification)." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                  <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left" Margin="0,10,0,0">
+                    <StackPanel x:Name="SegSortie" Orientation="Horizontal">
+                      <RadioButton Style="{StaticResource Segment}" GroupName="sortie" Content="Maintenant" Tag="maintenant"/>
+                      <RadioButton Style="{StaticResource Segment}" GroupName="sortie" Content="Brouillon" Tag="brouillon"/>
+                      <RadioButton Style="{StaticResource Segment}" GroupName="sortie" Content="Programmé" Tag="date"/>
+                    </StackPanel>
+                  </Border>
+                  <StackPanel x:Name="ZoneDateSortie" Visibility="Collapsed" Margin="0,12,0,0">
+                    <TextBlock Text="Date et heure de sortie" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+                    <TextBox x:Name="TxtDateSortie" Style="{StaticResource Champ}" Width="220" HorizontalAlignment="Left"/>
+                    <TextBlock x:Name="TxtDateSortieInfo" Style="{StaticResource Aide}"/>
+                    <Grid x:Name="ZoneUneSortie" Margin="0,8,0,0">
+                      <StackPanel>
+                        <TextBlock Text="Le mettre à la une à sa sortie" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                        <TextBlock Text="Il devient le pack du mois sur la page d'accueil dès qu'il sort." FontSize="11" Foreground="{StaticResource Texte2}" Margin="0,2,60,0"/>
+                      </StackPanel>
+                      <CheckBox x:Name="ChkUneSortie" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
               <!-- Pack perso : rangé sur le serveur privé, pas dans packs.json -->
               <Border x:Name="CartePerso" CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,0,0,16">
                 <StackPanel>
@@ -761,7 +880,10 @@ $Script:Xaml = @'
                   <DataTemplate>
                     <StackPanel>
                       <TextBlock Text="{Binding titre}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
-                      <TextBlock Text="{Binding date}" FontSize="11" Foreground="White" Opacity="0.55"/>
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding date}" FontSize="11" Foreground="White" Opacity="0.55"/>
+                        <TextBlock Text="{Binding _sortie}" FontSize="10" FontWeight="Bold" Foreground="#FFB340" Margin="8,1,0,0"/>
+                      </StackPanel>
                     </StackPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
@@ -784,6 +906,18 @@ $Script:Xaml = @'
                 <TextBox x:Name="TxtActuLien" Style="{StaticResource Champ}"/>
               </StackPanel>
             </Grid>
+            <TextBlock Text="Sortie" Style="{StaticResource Etiquette}"/>
+            <StackPanel Orientation="Horizontal">
+              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" VerticalAlignment="Center">
+                <StackPanel x:Name="SegSortieActu" Orientation="Horizontal">
+                  <RadioButton Style="{StaticResource Segment}" GroupName="sortieactu" Content="Maintenant" Tag="maintenant"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="sortieactu" Content="Brouillon" Tag="brouillon"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="sortieactu" Content="Programmée" Tag="date"/>
+                </StackPanel>
+              </Border>
+              <TextBox x:Name="TxtDateSortieActu" Style="{StaticResource Champ}" Width="180" Margin="12,0,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <TextBlock x:Name="TxtDateSortieActuInfo" Style="{StaticResource Aide}" Text="Programmée : l'actualité apparaît dans l'appli à la date choisie. Pratique pour annoncer un pack le jour de sa sortie."/>
             <TextBlock x:Name="TxtAucuneActuS" Style="{StaticResource Aide}" Text="Aucune actualité : cliquez sur « + Nouvelle »." Margin="2,16,0,0"/>
           </StackPanel>
         </Grid>
@@ -848,6 +982,7 @@ $Script:Xaml = @'
               <StackPanel>
                 <TextBlock Text="Pack mis en avant" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
                 <WrapPanel x:Name="ChoixUne"/>
+                <TextBlock x:Name="TxtUneProgramme" Style="{StaticResource Aide}" Foreground="#FFB340" Visibility="Collapsed"/>
                 <TextBlock Text="Étiquette" Style="{StaticResource Etiquette}"/>
                 <TextBox x:Name="TxtUneLibelle" Style="{StaticResource Champ}"/>
                 <TextBlock Style="{StaticResource Aide}" Text="Ex. « Pack de décembre ». Affichée en grand sur la page d'accueil."/>
@@ -1096,13 +1231,46 @@ function Show-PackForm {
     $C.TxtCouleur.Text = [string]$p.couleur
     Update-ApercuCouleur
     Show-GalerieStudio
+    # Sortie
+    $mode = Get-ModeSortie $p
+    foreach ($rb in $C.SegSortie.Children) { $rb.IsChecked = ([string]$rb.Tag -eq $mode) }
+    $C.ZoneDateSortie.Visibility = if ($mode -eq 'date') { 'Visible' } else { 'Collapsed' }
+    $d = Get-DateSortieObjet $p
+    $C.TxtDateSortie.Text = if ($d) { $d.ToString('dd/MM/yyyy HH:mm') } else { '' }
+    $C.TxtDateSortieInfo.Text = if ($mode -eq 'date') { Format-InfoSortie $d } else { '' }
+    $C.ChkUneSortie.IsChecked = [bool]$p.une_a_sortie
+    $C.ZoneUneSortie.Visibility = if ($p.perso) { 'Collapsed' } else { 'Visible' }   # un pack perso n'est jamais à la une
     $Script:Chargement = $false
+}
+
+function Set-ModeSortiePack([string]$Mode) {
+    if ($Script:Chargement) { return }
+    $C = $Script:S
+    $p = $C.LstPacks.SelectedItem
+    if (-not $p) { return }
+    if ($Mode -eq 'date' -and -not $C.TxtDateSortie.Text.Trim()) {
+        # Proposition : demain 18:00
+        $Script:Chargement = $true
+        $C.TxtDateSortie.Text = (Get-Date).Date.AddDays(1).AddHours(18).ToString('dd/MM/yyyy HH:mm')
+        $Script:Chargement = $false
+    }
+    $C.ZoneDateSortie.Visibility = if ($Mode -eq 'date') { 'Visible' } else { 'Collapsed' }
+    if ($Mode -eq 'date') {
+        $d = Set-SortieObjet $p 'date' $C.TxtDateSortie.Text
+        $C.TxtDateSortieInfo.Text = Format-InfoSortie $d
+        if (-not $d) { return }
+    } else {
+        Set-SortieObjet $p $Mode ''
+        $C.TxtDateSortieInfo.Text = ''
+    }
+    Set-Modifie
 }
 
 function Update-ListePacks([int]$Selection) {
     $C = $Script:S
     # Aperçu des affiches : image locale du dossier images\ (instantané, hors ligne). Jamais enregistré
     foreach ($p in $Script:ListePacks) { Set-Prop $p '_apercu' ([string](Get-CheminImageLocal ([string]$p.image))) }
+    Update-LibellesSortie
     $C.LstPacks.ItemsSource = $null
     $C.LstPacks.ItemsSource = $Script:ListePacks
     if ($Script:ListePacks.Count -gt 0) { $C.LstPacks.SelectedIndex = [Math]::Max(0, [Math]::Min($Selection, $Script:ListePacks.Count - 1)) }
@@ -1146,7 +1314,37 @@ function Show-ActuForm {
     $C.TxtActuTexte.Text = if ($a) { [string]$a.texte } else { '' }
     $C.TxtActuDate.Text = if ($a) { [string]$a.date } else { '' }
     $C.TxtActuLien.Text = if ($a) { [string]$a.lien } else { '' }
+    $C.SegSortieActu.IsEnabled = [bool]$a
+    $mode = if ($a) { Get-ModeSortie $a } else { 'maintenant' }
+    foreach ($rb in $C.SegSortieActu.Children) { $rb.IsChecked = ([string]$rb.Tag -eq $mode) }
+    $C.TxtDateSortieActu.Visibility = if ($mode -eq 'date') { 'Visible' } else { 'Collapsed' }
+    $d = if ($a) { Get-DateSortieObjet $a } else { $null }
+    $C.TxtDateSortieActu.Text = if ($d) { $d.ToString('dd/MM/yyyy HH:mm') } else { '' }
+    $C.TxtDateSortieActuInfo.Text = if ($mode -eq 'date') { Format-InfoSortie $d } else { 'Programmée : l''actualité apparaît dans l''appli à la date choisie. Pratique pour annoncer un pack le jour de sa sortie.' }
     $Script:Chargement = $false
+}
+
+function Set-ModeSortieActu([string]$Mode) {
+    if ($Script:Chargement) { return }
+    $C = $Script:S
+    $a = $C.LstActus.SelectedItem
+    if (-not $a) { return }
+    if ($Mode -eq 'date' -and -not $C.TxtDateSortieActu.Text.Trim()) {
+        $Script:Chargement = $true
+        $C.TxtDateSortieActu.Text = (Get-Date).Date.AddDays(1).AddHours(18).ToString('dd/MM/yyyy HH:mm')
+        $Script:Chargement = $false
+    }
+    $C.TxtDateSortieActu.Visibility = if ($Mode -eq 'date') { 'Visible' } else { 'Collapsed' }
+    if ($Mode -eq 'date') {
+        $d = Set-SortieObjet $a 'date' $C.TxtDateSortieActu.Text
+        $C.TxtDateSortieActuInfo.Text = Format-InfoSortie $d
+        if (-not $d) { return }
+    } else {
+        Set-SortieObjet $a $Mode ''
+        $C.TxtDateSortieActuInfo.Text = ''
+    }
+    $C.LstActus.Items.Refresh()
+    Set-Modifie
 }
 
 function Update-ListeActus([int]$Selection) {
@@ -1421,9 +1619,18 @@ function Show-Une {
         $rb.Margin = New-Object Windows.Thickness(0, 0, 6, 6)
         $rb.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
         $rb.IsChecked = ($une -and [string]$une.pack -eq [string]$p.nom)
-        $rb.Add_Checked({ param($s, $e) if (-not $Script:Chargement) { Set-ObjetCfg 'a_la_une' 'pack' ([string]$s.Tag) } })
+        # Choix manuel daté : il l'emporte sur un pack « à la une à sa sortie » sorti avant ce choix
+        $rb.Add_Checked({ param($s, $e) if (-not $Script:Chargement) { Set-ObjetCfg 'a_la_une' 'pack' ([string]$s.Tag); Set-ObjetCfg 'a_la_une' 'date' (ConvertTo-SortieIso (Get-Date)) } })
         $null = $C.ChoixUne.Children.Add($rb)
     }
+    $auto = @($Script:ListePacks | Where-Object { -not $_.perso -and $_.une_a_sortie -and (Get-ModeSortie $_) -ne 'maintenant' })
+    $lignes = @(foreach ($p in $auto) {
+        $d = Get-DateSortieObjet $p
+        if ($d -and $d -gt (Get-Date)) { "« $($p.nom) » passera à la une tout seul le $($d.ToString('dddd d MMMM à HH:mm', $Script:Fr))." }
+        elseif ((Get-ModeSortie $p) -eq 'brouillon') { "« $($p.nom) » passera à la une dès sa sortie (pour l'instant en brouillon)." }
+    })
+    $C.TxtUneProgramme.Text = $lignes -join "`n"
+    $C.TxtUneProgramme.Visibility = if ($lignes.Count -gt 0) { 'Visible' } else { 'Collapsed' }
     $C.TxtUneLibelle.Text = if ($une) { [string]$une.libelle } else { '' }
     $pr = $Script:Cfg.prochain_pack
     $C.TxtProTitre.Text = if ($pr) { [string]$pr.titre } else { '' }
@@ -1581,7 +1788,9 @@ function Start-Studio {
             'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
             'ImgTeaser', 'BtnTeaser', 'BtnTeaserX',
-            'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage'
+            'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage',
+            'SegSortie', 'ZoneDateSortie', 'TxtDateSortie', 'TxtDateSortieInfo', 'ZoneUneSortie', 'ChkUneSortie',
+            'SegSortieActu', 'TxtDateSortieActu', 'TxtDateSortieActuInfo', 'TxtUneProgramme'
     foreach ($n in $noms) { $Script:S[$n] = $win.FindName($n) }
     $C = $Script:S
 
@@ -1670,6 +1879,14 @@ function Start-Studio {
     $C.BtnCompAjouter.Add_Click({ Add-ComparaisonStudio })
     $C.BtnGalerieAjouter.Add_Click({ Add-CapturesGalerie })
     foreach ($rb in $C.SegPerf.Children) { $rb.Add_Click({ param($s, $e) Set-ChampPack 'performance' ([string]$s.Tag) }) }
+
+    # Sortie (packs et actualités)
+    foreach ($rb in $C.SegSortie.Children) { $rb.Add_Click({ param($s, $e) Set-ModeSortiePack ([string]$s.Tag); $Script:S.LstPacks.Items.Refresh() }) }
+    $C.TxtDateSortie.Add_TextChanged({ Set-ModeSortiePack 'date' })
+    $C.TxtDateSortie.Add_LostFocus({ $Script:S.LstPacks.Items.Refresh() })
+    $C.ChkUneSortie.Add_Click({ Set-ChampPack 'une_a_sortie' ([bool]$Script:S.ChkUneSortie.IsChecked) })
+    foreach ($rb in $C.SegSortieActu.Children) { $rb.Add_Click({ param($s, $e) Set-ModeSortieActu ([string]$s.Tag) }) }
+    $C.TxtDateSortieActu.Add_TextChanged({ Set-ModeSortieActu 'date' })
     $C.TxtCouleur.Add_TextChanged({ Update-ApercuCouleur; Set-ChampPack 'couleur' $Script:S.TxtCouleur.Text.Trim() })
     $C.BtnCouleurAuto.Add_Click({ $Script:S.TxtCouleur.Text = '' })
 
@@ -1694,7 +1911,8 @@ function Start-Studio {
     })
     $C.BtnStatsActualiser.Add_Click({ Show-Stats })
     $C.BtnPackAjouter.Add_Click({
-        $null = $Script:ListePacks.Add([pscustomobject]@{ nom = 'Nouveau pack'; version = ''; taille = ''; description = ''; lien = ''; image = ''; avant = ''; apres = ''; dossier_gta = $false })
+        # Nouveau pack en brouillon : rien n'apparaît chez les joueurs tant qu'il n'est pas prêt
+        $null = $Script:ListePacks.Add([pscustomobject]@{ nom = 'Nouveau pack'; version = ''; taille = ''; description = ''; lien = ''; image = ''; avant = ''; apres = ''; dossier_gta = $false; sortie = 'brouillon' })
         Set-Modifie
         Update-ListePacks ($Script:ListePacks.Count - 1)
         $Script:S.TxtNom.Focus(); $Script:S.TxtNom.SelectAll()

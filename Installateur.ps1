@@ -203,22 +203,32 @@ function Get-Config {
     # Config distante optionnelle : permet d'ajouter des packs sans redistribuer l'application
     if ($config.config_distante) {
         try {
-            $url = $config.config_distante
-            $id = Get-DriveId $url
-            if ($id -and $url -match 'google\.com') { $url = "https://drive.usercontent.google.com/download?id=$id&export=download" }
-            # Ajout d'un paramètre pour contourner le cache de GitHub (raw.githubusercontent.com garde ~5 min)
-            $sep = if ($url.Contains('?')) { '&' } else { '?' }
-            $distante = Get-TexteWeb ($url + $sep + 't=' + [DateTime]::UtcNow.Ticks) 4000 | ConvertFrom-Json
-            if ($distante.packs) {
-                # Les réglages propres à l'application restent ceux embarqués
-                foreach ($k in 'depot_github', 'config_distante') {
-                    if ($config.$k -and -not $distante.$k) { $distante | Add-Member -NotePropertyName $k -NotePropertyValue $config.$k -Force }
-                }
-                return $distante
-            }
+            $texte = Get-TexteWeb (Get-UrlConfigDistante $config) 4000
+            $distante = ConvertFrom-ConfigDistante $texte $config
+            if ($distante) { $Script:TexteConfig = $texte; return $distante }
         } catch { }
     }
     return $config
+}
+
+function Get-UrlConfigDistante($Config) {
+    $url = [string]$Config.config_distante
+    if (-not $url) { return $null }
+    $id = Get-DriveId $url
+    if ($id -and $url -match 'google\.com') { $url = "https://drive.usercontent.google.com/download?id=$id&export=download" }
+    # Ajout d'un paramètre pour contourner le cache de GitHub (raw.githubusercontent.com garde ~5 min)
+    $sep = if ($url.Contains('?')) { '&' } else { '?' }
+    return $url + $sep + 't=' + [DateTime]::UtcNow.Ticks
+}
+
+function ConvertFrom-ConfigDistante([string]$Texte, $Locale) {
+    $distante = $Texte | ConvertFrom-Json
+    if (-not $distante.packs) { return $null }
+    # Les réglages propres à l'application restent ceux embarqués
+    foreach ($k in 'depot_github', 'config_distante') {
+        if ($Locale.$k -and -not $distante.$k) { $distante | Add-Member -NotePropertyName $k -NotePropertyValue $Locale.$k -Force }
+    }
+    return $distante
 }
 
 # ---------------------------------------------------------------- FiveM
@@ -1029,6 +1039,19 @@ function Install-Pack($Pack, [string]$FiveM, [bool]$Propre = $false) {
     [IO.Directory]::CreateDirectory($Script:DossierTelechargements) | Out-Null
     $archive = Join-Path $Script:DossierTelechargements ((Get-DriveId ([string]$Pack.lien)) + '.zip')
     try {
+        $gardee = Get-ArchiveGardee $Pack
+        if ($gardee) {
+            # Pack déjà téléchargé et gardé sur le PC : pas de téléchargement
+            Write-Journal "« $($Pack.nom) » est déjà sur ce PC : installation sans téléchargement."
+            try { Install-PackDepuisArchive $Pack $gardee $FiveM $temp $Propre }
+            catch {
+                # Archive abîmée ? On l'oublie : la prochaine installation retéléchargera le pack
+                if ($_.Exception.Message -ne 'ADMIN_REQUIS') { try { [IO.File]::Delete($gardee) } catch { } }
+                throw
+            }
+            [IO.File]::SetLastWriteTime($gardee, (Get-Date))   # le plus récent est gardé en dernier
+            return
+        }
         if ([IO.File]::Exists("$archive.part")) {
             Write-Journal "Téléchargement de « $($Pack.nom) » : reprise d'un téléchargement interrompu…"
         } else {
@@ -1036,12 +1059,79 @@ function Install-Pack($Pack, [string]$FiveM, [bool]$Propre = $false) {
         }
         Receive-FichierDrive $Pack.lien $archive
         Install-PackDepuisArchive $Pack $archive $FiveM $temp $Propre
-        # Installé : l'archive téléchargée ne sert plus, on libère la place
+        # Installé : l'archive est gardée pour pouvoir revenir à ce pack sans retélécharger
+        try { Save-ArchiveGardee $Pack $archive } catch { Write-Journal "Archive non gardée : $($_.Exception.Message)" }
         Get-ChildItem -LiteralPath $Script:DossierTelechargements -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     } finally {
         try { [IO.Directory]::Delete($temp, $true) } catch { }
         if ([IO.File]::Exists($archive)) { try { [IO.File]::Delete($archive) } catch { } }
     }
+}
+
+# ---- Packs gardés sur le PC (changer de pack sans retélécharger)
+# Les 3 derniers packs installés restent dans %LOCALAPPDATA%\7734\packs-gardes, tant qu'il reste de la place.
+
+$Script:DossierArchives = Join-Path $env:LOCALAPPDATA '7734\packs-gardes'
+$Script:MaxArchives = 3
+$Script:EspaceMinArchives = 15GB
+
+function Get-PrefixeArchive($Pack) {
+    return (([string]$Pack.nom) -replace '[^A-Za-z0-9-]', '-') + '__'
+}
+
+function Get-NomArchive($Pack) {
+    # Nom lié au fichier Drive et à la version : un pack mis à jour ne réutilise jamais l'ancienne archive
+    $id = $null; try { $id = Get-DriveId ([string]$Pack.lien) } catch { }
+    if (-not $id) { return $null }
+    $v = ([string]$Pack.version) -replace '[^A-Za-z0-9.-]', '-'
+    return (Get-PrefixeArchive $Pack) + $id + '_' + $v + '.zip'
+}
+
+function Get-ArchiveGardee($Pack) {
+    $nom = Get-NomArchive $Pack
+    if (-not $nom) { return $null }
+    $p = Join-Path $Script:DossierArchives $nom
+    if ([IO.File]::Exists($p) -and (New-Object IO.FileInfo($p)).Length -gt 0) { return $p }
+    return $null
+}
+
+function Get-ArchivesGardees {
+    if (-not [IO.Directory]::Exists($Script:DossierArchives)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Script:DossierArchives -File -Filter '*.zip' | Sort-Object LastWriteTime -Descending)
+}
+
+function Get-EspaceLibre([string]$Chemin) {
+    try { return (New-Object IO.DriveInfo([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Chemin)))).AvailableFreeSpace } catch { return [long]::MaxValue }
+}
+
+function Save-ArchiveGardee($Pack, [string]$Archive) {
+    $nom = Get-NomArchive $Pack
+    if (-not $nom -or -not [IO.File]::Exists($Archive)) { return }
+    [IO.Directory]::CreateDirectory($Script:DossierArchives) | Out-Null
+    # Ancienne version du même pack : remplacée
+    $prefixe = Get-PrefixeArchive $Pack
+    foreach ($f in (Get-ArchivesGardees)) { if ($f.Name.StartsWith($prefixe, [StringComparison]::OrdinalIgnoreCase)) { $f.Delete() } }
+    $dst = Join-Path $Script:DossierArchives $nom
+    [IO.File]::Move($Archive, $dst)
+    [IO.File]::SetLastWriteTime($dst, (Get-Date))
+    Limit-ArchivesGardees
+    if ([IO.File]::Exists($dst)) { Write-Journal "Archive gardée : « $($Pack.nom) » pourra être réinstallé sans téléchargement." }
+}
+
+function Limit-ArchivesGardees {
+    # Garde les plus récentes, et jamais au point de remplir le disque
+    $liste = @(Get-ArchivesGardees)
+    for ($i = $liste.Count - 1; $i -ge 0; $i--) {
+        $trop = $i -ge $Script:MaxArchives
+        $plein = (Get-EspaceLibre $Script:DossierArchives) -lt $Script:EspaceMinArchives
+        if ($trop -or $plein) { try { $liste[$i].Delete() } catch { } }
+    }
+}
+
+function Clear-ArchivesGardees {
+    $total = 0L
+    foreach ($f in (Get-ArchivesGardees)) { $total += $f.Length; $f.Delete() }
+    return $total
 }
 
 function Clear-TelechargementsAnciens {
@@ -1454,28 +1544,104 @@ function Update-PacksPerso {
     if (-not $s -or -not $Script:Config.serveur) { $Script:PacksPerso = @(); return $false }
     $d = Invoke-ServeurPerso '/packs' $s.Jeton
     if ($d -eq 'SESSION_INVALIDE') { Disconnect-Discord; return $false }
+    Set-DonneesPerso $d $s
+    return $true
+}
+
+function Get-SignaturePerso {
+    # Ce qui compte pour l'affichage : packs perso (nom, version, lien) et liens donnés aux membres
+    $p = @($Script:PacksPerso | ForEach-Object { "$($_.nom)|$($_.version)|$($_.lien)" }) -join ';'
+    $l = @($Script:PacksPublics | ForEach-Object { "$($_.nom)|$($_.lien)" }) -join ';'
+    return "$p#$l#$($Script:Membre)"
+}
+
+function Set-DonneesPerso($d, $s) {
+    # Réponse de /packs : packs perso du joueur, statut de membre et liens de mes packs
     # Le serveur renouvelle la session après avoir revérifié l'appartenance au serveur Discord
     if ($d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
-    $Script:PacksPerso = @($d.packs | ForEach-Object { $_ | Add-Member -NotePropertyName perso -NotePropertyValue $true -Force -PassThru })
+    $Script:PacksPerso = @($d.packs | Where-Object { $_ -and (Test-Sorti $_) } | ForEach-Object { $_ | Add-Member -NotePropertyName perso -NotePropertyValue $true -Force -PassThru })
     $Script:Membre = [bool]$d.utilisateur.membre
     if ($d.utilisateur.nom -and $d.utilisateur.nom -ne $s.Nom) { Set-Parametre 'discord_nom' ([string]$d.utilisateur.nom) }
     if ([string]$d.utilisateur.avatar -ne $s.Avatar) { Set-Parametre 'discord_avatar' ([string]$d.utilisateur.avatar) }
     # Liens de mes packs : donnés seulement aux membres, jamais écrits dans packs.json
     Clear-LiensServeur
-    if ($d.liens) {
-        foreach ($p in @($Script:PacksPublics)) {
-            $id = [string]$p.id
-            if ($id -and $d.liens.PSObject.Properties[$id] -and -not $p.lien) {
-                $p | Add-Member -NotePropertyName lien -NotePropertyValue ([string]$d.liens.$id) -Force
-                $p | Add-Member -NotePropertyName lien_serveur -NotePropertyValue $true -Force
-            }
+    $Script:DerniersLiens = $d.liens
+    Set-LiensServeur
+}
+
+function Get-TousPacksPublics {
+    if ($null -ne $Script:PacksTous) { return @($Script:PacksTous) }
+    return @($Script:PacksPublics)
+}
+
+function Set-LiensServeur {
+    # Remet les liens reçus du serveur sur le catalogue (y compris un pack qui vient de sortir)
+    $l = $Script:DerniersLiens
+    if (-not $l) { return }
+    foreach ($p in (Get-TousPacksPublics)) {
+        $id = [string]$p.id
+        if ($id -and $l.PSObject.Properties[$id] -and -not $p.lien) {
+            $p | Add-Member -NotePropertyName lien -NotePropertyValue ([string]$l.$id) -Force
+            $p | Add-Member -NotePropertyName lien_serveur -NotePropertyValue $true -Force
         }
     }
-    return $true
 }
 
 function Clear-LiensServeur {
-    foreach ($p in @($Script:PacksPublics)) { if ($p.lien_serveur) { $p.lien = ''; $p.lien_serveur = $false } }
+    foreach ($p in (Get-TousPacksPublics)) { if ($p.lien_serveur) { $p.lien = ''; $p.lien_serveur = $false } }
+}
+
+# ---- Sorties programmées (réglées dans 7734 Studio)
+# « sortie » : absent = sorti, 'brouillon' = caché, sinon date ISO avec fuseau. Avant la date, le pack ou l'actualité
+# n'apparaît pas ; le serveur ne donne pas non plus le lien de téléchargement.
+
+function Get-DateSortieIso($Objet) {
+    $v = [string]$Objet.sortie
+    if (-not $v -or $v -eq 'brouillon') { return $null }
+    $d = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { return $d }
+    return $null
+}
+
+function Test-Sorti($Objet) {
+    $v = [string]$Objet.sortie
+    if (-not $v) { return $true }
+    $d = Get-DateSortieIso $Objet
+    return [bool]($d -and $d -le [DateTimeOffset]::Now)
+}
+
+function Set-Catalogue($Config) {
+    # Catalogue complet (avec les sorties à venir), puis ce qui est visible aujourd'hui
+    $Script:PacksTous = @($Config.packs | Where-Object { $_ })
+    $Script:ActusToutes = @($Config.actus | Where-Object { $_ })
+    Update-Visibles
+}
+
+function Get-SignatureVisibles {
+    $p = @($Script:PacksTous | Where-Object { Test-Sorti $_ } | ForEach-Object { [string]$_.nom }) -join ';'
+    $a = @($Script:ActusToutes | Where-Object { Test-Sorti $_ } | ForEach-Object { [string]$_.id }) -join ';'
+    return "$p#$a"
+}
+
+function Show-Sorties {
+    # Sortie atteinte pendant que l'appli est ouverte : listes mises à jour, notification, et lien demandé au serveur
+    Update-Visibles
+    Update-ListePacks
+    $C = $Script:C
+    if ($C.PageAccueil.Visibility -eq 'Visible') { Update-PageAccueil }
+    if ($C.PageCatalogue.Visibility -eq 'Visible') { Update-Affiches }
+    if ($C.PageCommu.Visibility -eq 'Visible') { Update-PageCommu }
+    try { Update-BadgeCommu } catch { }
+    Send-Nouveautes
+    $Script:DerniereVerif = [datetime]::MinValue
+    Start-VerifFond
+}
+
+function Update-Visibles {
+    $Script:PacksPublics = @($Script:PacksTous | Where-Object { Test-Sorti $_ })
+    $Script:Config | Add-Member -NotePropertyName actus -NotePropertyValue @($Script:ActusToutes | Where-Object { Test-Sorti $_ }) -Force
+    $Script:SignatureVisibles = Get-SignatureVisibles
+    Set-LiensServeur
 }
 
 function Disconnect-Discord {
@@ -1501,6 +1667,288 @@ function Request-AccesPack($Pack) {
         return
     }
     $null = Show-Alerte 'Lien pas encore disponible' "Le lien de « $($Pack.nom) » n'est pas encore en ligne. Réessaie un peu plus tard."
+}
+
+# ---------------------------------------------------------------- Vérification en arrière-plan
+# Toutes les 10 min, et quand la fenêtre revient au premier plan : packs perso, catalogue et notifications.
+# Les requêtes tournent à part (l'interface ne se fige jamais) ; le résultat est appliqué ici.
+
+$Script:ScriptVerifFond = {
+    param([string]$UrlPerso, [string]$Jeton, [string]$UrlConfig)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $lire = {
+        param([string]$Url, [string]$Auth)
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.UserAgent = '7734-PacksGFX'
+        $req.Timeout = 8000; $req.ReadWriteTimeout = 8000
+        if ($Auth) { $req.Headers['Authorization'] = 'Bearer ' + $Auth }
+        try { $rep = $req.GetResponse() } catch [Net.WebException] {
+            $r = $_.Exception.Response
+            if ($r -and [int]$r.StatusCode -eq 401) { return 'SESSION_INVALIDE' }
+            throw
+        }
+        try { return (New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $rep.Close() }
+    }
+    $res = @{ Perso = $null; Config = $null }
+    if ($UrlPerso -and $Jeton) { try { $res.Perso = & $lire $UrlPerso $Jeton } catch { } }
+    if ($UrlConfig) { try { $res.Config = & $lire $UrlConfig $null } catch { } }
+    return $res
+}
+
+function Start-VerifFond {
+    if ($Script:TacheFond -or $Script:Occupe -or -not $Script:Fenetre) { return }
+    $Script:DerniereVerif = Get-Date
+    $s = Get-SessionDiscord
+    $urlPerso = if ($s -and $Script:Config.serveur) { ([string]$Script:Config.serveur).TrimEnd('/') + '/packs' } else { $null }
+    $urlConfig = Get-UrlConfigDistante $Script:Config
+    if (-not $urlPerso -and -not $urlConfig) { return }
+    $ps = [PowerShell]::Create()
+    $null = $ps.AddScript($Script:ScriptVerifFond).AddArgument($urlPerso).AddArgument($(if ($s) { $s.Jeton } else { '' })).AddArgument($urlConfig)
+    $Script:TacheFond = @{ PS = $ps; Res = $ps.BeginInvoke(); Jeton = $(if ($s) { $s.Jeton } else { '' }) }
+    if (-not $Script:MinuteurFond) {
+        $Script:MinuteurFond = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurFond.Interval = [TimeSpan]::FromMilliseconds(400)
+        $Script:MinuteurFond.Add_Tick({ Receive-VerifFond })
+    }
+    $Script:MinuteurFond.Start()
+}
+
+function Receive-VerifFond {
+        $tache = $Script:TacheFond
+        if (-not $tache -or -not $tache.Res.IsCompleted) { return }
+        $Script:MinuteurFond.Stop()
+        $Script:TacheFond = $null
+        $res = $null
+        try { $res = @($tache.PS.EndInvoke($tache.Res))[0] } catch { } finally { $tache.PS.Dispose() }
+        if ($res) { try { Complete-VerifFond $res $tache.Jeton } catch { } }
+}
+
+function Complete-VerifFond($Res, [string]$JetonEnvoye) {
+    # Une installation a démarré entre-temps : on ne touche pas aux listes, la prochaine vérification s'en chargera
+    if ($Script:Occupe) { return }
+    $avant = Get-SignaturePerso
+    $changeCatalogue = $false
+
+    if ($Res.Config -and $Res.Config -ne $Script:TexteConfig) {
+        try {
+            $cfg = ConvertFrom-ConfigDistante $Res.Config $Script:Config
+            if ($cfg) {
+                if ($Script:Config.serveur -and -not $cfg.serveur) { $cfg | Add-Member -NotePropertyName serveur -NotePropertyValue $Script:Config.serveur -Force }
+                $Script:TexteConfig = $Res.Config
+                $Script:Config = $cfg
+                $changeCatalogue = $true
+                # Catalogue visible + liens de mes packs déjà reçus du serveur
+                Set-Catalogue $cfg
+            }
+        } catch { }
+    }
+
+    $s = Get-SessionDiscord
+    if ($Res.Perso -and $s -and $s.Jeton -eq $JetonEnvoye) {
+        if ($Res.Perso -eq 'SESSION_INVALIDE') {
+            Disconnect-Discord
+        } else {
+            try { Set-DonneesPerso ($Res.Perso | ConvertFrom-Json) $s } catch { }
+        }
+    }
+
+    if ($changeCatalogue -or (Get-SignaturePerso) -ne $avant) {
+        Update-ListePacks
+        $C = $Script:C
+        if ($C.PageAccueil.Visibility -eq 'Visible') { Update-PageAccueil }
+        if ($C.PageCatalogue.Visibility -eq 'Visible') { Update-Affiches }
+        if ($changeCatalogue) { try { Update-BadgeCommu } catch { } }
+    }
+    Update-CarteJouer
+    Send-Nouveautes
+}
+
+# ---------------------------------------------------------------- Notifications Windows
+# Nouveau pack, pack du mois, nouveau pack perso, mise à jour du pack installé.
+# Chaque nouveauté n'est annoncée qu'une fois (liste « notifs_vues » dans les paramètres).
+
+function Get-Nouveautes {
+    $res = New-Object Collections.Generic.List[object]
+    $une = Get-PackALaUne
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    foreach ($p in @($Script:Packs)) {
+        $nom = [string]$p.nom
+        if (-not $nom) { continue }
+        if ($p.perso) {
+            $res.Add([pscustomobject]@{ Cle = "perso:$nom"; Titre = "Ton pack perso est prêt : $nom"; Texte = 'Il t''attend dans l''appli 7734. Clique pour le voir.'; Pack = $nom })
+        } elseif ($une -and $une.nom -eq $nom) {
+            $res.Add([pscustomobject]@{ Cle = "une:$nom"; Titre = "Pack du mois : $nom"; Texte = 'Disponible maintenant dans l''appli 7734.'; Pack = $nom; Aussi = "pack:$nom" })
+        } else {
+            $res.Add([pscustomobject]@{ Cle = "pack:$nom"; Titre = "Nouveau pack : $nom"; Texte = 'Disponible maintenant dans l''appli 7734.'; Pack = $nom })
+        }
+        if ($Script:CheminFiveM -and (Get-EtatPack $p $couches) -eq 'maj') {
+            $res.Add([pscustomobject]@{ Cle = "maj:${nom}:$($p.version):$($p.lien)"; Titre = "Mise à jour de $nom"; Texte = 'Une nouvelle version de ton pack est disponible. Clique pour l''installer.'; Pack = $nom })
+        }
+    }
+    return , $res
+}
+
+function Send-Nouveautes([switch]$Silencieux) {
+    $p = Get-Parametres
+    $premiere = -not ($p -and $p.PSObject.Properties['notifs_vues'])
+    $vues = New-Object 'Collections.Generic.HashSet[string]'
+    if (-not $premiere) { foreach ($v in @($p.notifs_vues)) { if ($v) { $null = $vues.Add([string]$v) } } }
+    $nouvelles = @((Get-Nouveautes) | Where-Object { -not $vues.Contains($_.Cle) })
+    if ($nouvelles.Count -eq 0 -and -not $premiere) { return }
+    foreach ($n in $nouvelles) { $null = $vues.Add($n.Cle); if ($n.Aussi) { $null = $vues.Add($n.Aussi) } }
+    Set-Parametre 'notifs_vues' @($vues)
+    # Premier lancement, ou au démarrage (l'appli montre déjà tout) : rien n'est annoncé
+    if ($premiere -or $Silencieux) { return }
+    # Pack du mois annoncé : pas de seconde bulle « Nouveau pack » pour le même
+    $aMontrer = @($nouvelles | Where-Object { $c = $_.Cle; -not ($nouvelles | Where-Object { $_.Aussi -eq $c }) })
+    if ($aMontrer.Count -eq 0) { return }
+    $n = $aMontrer[0]
+    if ($aMontrer.Count -gt 1) {
+        $n = [pscustomobject]@{ Titre = "$($aMontrer.Count) nouveautés dans 7734"; Texte = (@($aMontrer | ForEach-Object { $_.Titre }) -join "`n"); Pack = $aMontrer[0].Pack }
+    }
+    Show-Notification $n.Titre $n.Texte $n.Pack
+}
+
+function Show-Notification([string]$Titre, [string]$Texte, [string]$Pack) {
+    if (-not $Script:IconeNotif) {
+        Add-Type -AssemblyName System.Drawing
+        $ic = New-Object Windows.Forms.NotifyIcon
+        try {
+            $bmp = New-Object Drawing.Bitmap(([Drawing.Image]::FromFile($Script:FichierLogo)), 32, 32)
+            $ic.Icon = [Drawing.Icon]::FromHandle($bmp.GetHicon())
+        } catch { $ic.Icon = [Drawing.SystemIcons]::Information }
+        $ic.Text = '7734'
+        $ic.Visible = $true
+        $ouvrir = {
+            $f = $Script:Fenetre
+            if (-not $f) { return }
+            if ($f.WindowState -eq 'Minimized') { $f.WindowState = 'Normal' }
+            $null = $f.Activate()
+            $nom = $Script:PackNotif
+            $Script:PackNotif = $null
+            if ($nom -and -not $Script:Occupe) {
+                $i = [array]::IndexOf(@($Script:Packs | ForEach-Object { [string]$_.nom }), $nom)
+                if ($i -ge 0) { $Script:C.ListePacks.SelectedIndex = -1; $Script:C.ListePacks.SelectedIndex = $i }
+            }
+        }
+        $ic.Add_BalloonTipClicked($ouvrir)
+        $ic.Add_MouseClick($ouvrir)
+        $Script:IconeNotif = $ic
+    }
+    $Script:PackNotif = $Pack
+    $Script:IconeNotif.ShowBalloonTip(8000, $Titre, $Texte, [Windows.Forms.ToolTipIcon]::None)
+}
+
+# ---------------------------------------------------------------- Jouer
+
+function Get-ExeFiveM {
+    if (-not $Script:CheminFiveM) { return $null }
+    $exe = Join-Path (Split-Path -Parent ([string]$Script:CheminFiveM).TrimEnd('\')) 'FiveM.exe'
+    if ([IO.File]::Exists($exe)) { return $exe }
+    return $null
+}
+
+function Get-PackActif {
+    # Pack en place en ce moment : @{ Pack; Etat } ; Etat = 'vanilla', 'ajour', 'maj' ou 'aucun'
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    if ($couches.Count -gt 0 -and $couches[-1].Etat.type -eq 'vanilla') { return @{ Pack = $null; Etat = 'vanilla' } }
+    foreach ($p in @($Script:Packs)) {
+        $e = Get-EtatPack $p $couches
+        if ($e -ne 'absent') { return @{ Pack = $p; Etat = $e } }
+    }
+    return @{ Pack = $null; Etat = 'aucun' }
+}
+
+function Update-CarteJouer {
+    $C = $Script:C
+    if (-not $C -or -not $C.CarteJouer) { return }
+    if (-not (Get-ExeFiveM)) { $C.CarteJouer.Visibility = 'Collapsed'; return }
+    $C.CarteJouer.Visibility = 'Visible'
+    if (Test-FiveMLance) {
+        $C.BtnJouer.IsEnabled = $false
+        $C.TxtJouer.Text = 'FiveM est ouvert'
+        $C.TxtJouerSous.Text = 'Bon jeu !'
+        return
+    }
+    $C.BtnJouer.IsEnabled = $true
+    $a = Get-PackActif
+    switch ($a.Etat) {
+        'vanilla' { $C.TxtJouer.Text = 'Jeu vanilla'; $C.TxtJouerSous.Text = 'Sans pack graphique' }
+        'aucun'   { $C.TxtJouer.Text = 'Aucun pack installé'; $C.TxtJouerSous.Text = 'Graphismes d''origine' }
+        'maj'     { $C.TxtJouer.Text = [string]$a.Pack.nom; $C.TxtJouerSous.Text = 'Mise à jour disponible' }
+        default   { $C.TxtJouer.Text = [string]$a.Pack.nom; $C.TxtJouerSous.Text = 'Prêt à jouer' }
+    }
+}
+
+function Start-Jouer {
+    if ($Script:Occupe) { $null = Show-Alerte 'Installation en cours' "Attends la fin de « $($Script:NomOperation) » avant de lancer FiveM : le jeu ne doit pas tourner pendant qu'on modifie ses fichiers."; return }
+    if (Test-FiveMLance) { $null = Show-Alerte 'FiveM est déjà ouvert' 'Le jeu tourne déjà. Bon jeu !'; Update-CarteJouer; return }
+    $exe = Get-ExeFiveM
+    if (-not $exe) { $null = Show-Alerte 'FiveM introuvable' 'FiveM.exe n''est pas à côté du dossier FiveM.app. Lance FiveM depuis son raccourci.'; return }
+    $a = Get-PackActif
+    if ($a.Etat -eq 'maj') {
+        $taille = if ($a.Pack.taille) { " ($($a.Pack.taille))" } else { '' }
+        if (Show-Alerte "Mise à jour de « $($a.Pack.nom) »" "Une nouvelle version de ton pack est disponible$taille. Tu peux l'installer maintenant, ou jouer avec la version actuelle." $true 'Mettre à jour' 'Jouer quand même') {
+            $i = [array]::IndexOf(@($Script:Packs), $a.Pack)
+            if ($i -ge 0) { $Script:C.ListePacks.SelectedIndex = $i; Start-InstallPack $i $true }
+            return
+        }
+    }
+    Write-Journal 'Lancement de FiveM…'
+    Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe)
+    $Script:C.TxtJouer.Text = 'Lancement de FiveM…'
+    $Script:C.TxtJouerSous.Text = 'Bon jeu !'
+    $Script:C.BtnJouer.IsEnabled = $false
+    $Script:Fenetre.WindowState = 'Minimized'
+}
+
+# ---------------------------------------------------------------- Commande de pack perso
+
+function Initialize-Commande {
+    $C = $Script:C
+    $Script:SegStyle = New-Segments 'cmdstyle' @(@('Réaliste', 'Réaliste'), @('Cinématique', 'Cinématique'), @('Coloré', 'Coloré'), @('Sombre', 'Sombre'), @('Simple', 'Simple'), @('Opti', 'Opti')) 0
+    $Script:SegFps = New-Segments 'cmdfps' @(@('Max FPS', 'Max FPS'), @('Équilibré', 'Équilibré'), @('Qualité max', 'Qualité max')) 1
+    $C.SegCmdStyle.Content = $Script:SegStyle.Piste
+    $C.SegCmdFps.Content = $Script:SegFps.Piste
+}
+
+function Update-ZoneCommande {
+    $C = $Script:C
+    if (-not $Script:Config.serveur) { $C.ZoneCommande.Visibility = 'Collapsed'; return }
+    $C.ZoneCommande.Visibility = 'Visible'
+    $s = Get-SessionDiscord
+    $C.TxtCmdInfo.Text = if ($s) { "Je te réponds sur Discord ($($s.Nom))." } else { 'Connecte-toi avec Discord pour envoyer une demande.' }
+    $C.BtnCommander.IsEnabled = [bool]$s
+}
+
+function Send-Commande {
+    $C = $Script:C
+    $ambiance = $C.TxtCmdAmbiance.Text.Trim()
+    $message = $C.TxtCmdMessage.Text.Trim()
+    if (-not $ambiance -or -not $message) { $null = Show-Alerte 'Il manque des infos' 'Donne un nom à ton pack, et décris ton idée en quelques mots.'; return }
+    $style = [string](@($Script:SegStyle.Radios | Where-Object { $_.IsChecked })[0].Tag)
+    $fps = [string](@($Script:SegFps.Radios | Where-Object { $_.IsChecked })[0].Tag)
+    $C.BtnCommander.IsEnabled = $false
+    $C.BtnCommander.Content = 'Envoi…'
+    Invoke-Rafraichir
+    try {
+        try { $r = Invoke-ServeurRequete 'POST' '/commande' @{ ambiance = $ambiance; style = $style; fps = $fps; message = $message } }
+        catch { $null = Show-Alerte 'Demande non envoyée' 'Le serveur ne répond pas. Réessaie dans un moment.'; return }
+        switch ($r.Statut) {
+            200 {
+                $C.TxtCmdAmbiance.Text = ''; $C.TxtCmdMessage.Text = ''
+                $nom = (Get-SessionDiscord).Nom
+                $null = Show-Alerte 'Demande envoyée' "Merci ! Je te contacte sur Discord ($nom) pour en parler. Vérifie que tu acceptes les messages privés des membres du serveur 7734."
+            }
+            401 { Disconnect-Discord; Update-ListePacks; $null = Show-Alerte 'Reconnexion nécessaire' 'Ta session a expiré : reconnecte-toi avec Discord.' }
+            429 { $null = Show-Alerte 'Demande déjà envoyée' 'Tu as envoyé une demande il y a moins de 30 minutes. Je te réponds dès que possible sur Discord.' }
+            503 { $null = Show-Alerte 'Commandes fermées' 'Les commandes de packs perso sont fermées pour le moment.' }
+            default { $null = Show-Alerte 'Demande non envoyée' 'Le serveur a refusé la demande. Réessaie dans un moment.' }
+        }
+    } finally {
+        $C.BtnCommander.Content = 'Envoyer ma demande'
+        Update-ZoneCommande
+    }
 }
 
 function New-PinceauFige([string]$Hex) {
@@ -2475,7 +2923,7 @@ $Script:Xaml = @'
 
           <!-- Page : QuantV update -->
           <ScrollViewer x:Name="PageImport" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <TextBlock Text="QuantV update" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Installez une mise à jour QuantV en suivant la procédure officielle, ou tout autre pack fourni en .zip." Style="{StaticResource SousTitrePage}"/>
               <Grid x:Name="ZoneDepot" Height="250" Margin="0,22,0,0" AllowDrop="True" Background="Transparent">
@@ -2507,7 +2955,7 @@ $Script:Xaml = @'
 
           <!-- Page : paramètres graphiques -->
           <ScrollViewer x:Name="PageReglages" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2536,7 +2984,7 @@ $Script:Xaml = @'
 
           <!-- Page : cache -->
           <ScrollViewer x:Name="PageCache" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2559,7 +3007,7 @@ $Script:Xaml = @'
 
           <!-- Page : sauvegardes -->
           <ScrollViewer x:Name="PageSauvegardes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <TextBlock Text="Backup" Style="{StaticResource TitrePage}"/>
               <TextBlock Text="Revenez en arrière si un pack ou une mise à jour fait bugger le jeu." Style="{StaticResource SousTitrePage}"/>
 
@@ -2605,12 +3053,27 @@ $Script:Xaml = @'
                   <Button x:Name="BtnRestaurerReglages" Grid.Column="1" Style="{StaticResource Lien}" Content="Restaurer"/>
                 </Grid>
               </Border>
+              <!-- Packs gardés sur le PC : changer de pack sans retélécharger -->
+              <TextBlock Text="Packs déjà téléchargés" Style="{StaticResource Rubrique}"/>
+              <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12,12,12">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <TextBlock x:Name="TxtArchives" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                    <TextBlock x:Name="TxtArchivesSous" FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <Button x:Name="BtnViderArchives" Grid.Column="1" Style="{StaticResource Lien}" Content="Libérer la place"/>
+                </Grid>
+              </Border>
             </StackPanel>
           </ScrollViewer>
 
           <!-- Page : communauté (actus, sondage, Discord) -->
           <ScrollViewer x:Name="PageCommu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel Margin="30,104,30,26" MaxWidth="1240">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -2634,6 +3097,44 @@ $Script:Xaml = @'
                     <Grid Margin="0,6,0,0">
                       <TextBlock x:Name="TxtSondageInfo" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,140,0"/>
                       <Button x:Name="BtnVoter" Style="{StaticResource Pilule}" Content="Voter" MinWidth="120" HorizontalAlignment="Right" IsEnabled="False"/>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+
+              <!-- Commande d'un pack perso : envoyée dans un salon du Discord 7734 -->
+              <StackPanel x:Name="ZoneCommande" Visibility="Collapsed">
+                <TextBlock Text="Commander un pack perso" Style="{StaticResource Rubrique}"/>
+                <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="20,18,20,16">
+                  <StackPanel>
+                    <TextBlock Text="Un pack graphique fait pour toi : décris ce que tu veux, je te réponds sur Discord." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
+                    <TextBlock Text="Nom du pack" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,16,0,6"/>
+                    <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
+                      <TextBox x:Name="TxtCmdAmbiance" MaxLength="80" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
+                    </Border>
+                    <Grid Margin="0,16,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="32"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel>
+                        <TextBlock Text="Style" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,0,0,6"/>
+                        <ContentControl x:Name="SegCmdStyle"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Text="Priorité" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,0,0,6"/>
+                        <ContentControl x:Name="SegCmdFps"/>
+                      </StackPanel>
+                    </Grid>
+                    <TextBlock Text="Ton idée" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,16,0,6"/>
+                    <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
+                      <TextBox x:Name="TxtCmdMessage" MaxLength="1000" Height="90" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                               Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
+                    </Border>
+                    <Grid Margin="0,12,0,0">
+                      <TextBlock x:Name="TxtCmdInfo" FontSize="12" Foreground="{StaticResource Texte2}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,200,0"/>
+                      <Button x:Name="BtnCommander" Style="{StaticResource Pilule}" Content="Envoyer ma demande" HorizontalAlignment="Right"/>
                     </Grid>
                   </StackPanel>
                 </Border>
@@ -2720,6 +3221,21 @@ $Script:Xaml = @'
               <Button x:Name="BtnCompte" Grid.Column="2" Style="{StaticResource Pilule}" Background="#5865F2" Content="Connexion" FontSize="12" Padding="12,6" VerticalAlignment="Center"/>
             </Grid>
           </Border>
+        <!-- Jouer : lance FiveM après avoir vérifié le pack (carte flottante en bas à gauche) -->
+        <Border x:Name="CarteJouer" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="22,0,0,22" CornerRadius="28" Padding="7" Style="{StaticResource VerreFort}" Visibility="Collapsed">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="BtnJouer" Style="{StaticResource Pilule}" Background="#30D158" Padding="22,11" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE768;" FontFamily="{StaticResource Icones}" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock Text="Jouer" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <StackPanel Margin="12,0,16,0" VerticalAlignment="Center" MaxWidth="220">
+              <TextBlock x:Name="TxtJouer" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TxtJouerSous" FontSize="11" Foreground="{StaticResource Texte2}" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
         <!-- Progression d'une installation : carte flottante en bas à droite -->
         <Grid HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,22,22" Width="330">
             <Border x:Name="CarteInstalle" CornerRadius="10" Style="{StaticResource Verre}" Padding="14,11" Visibility="Collapsed">
@@ -2979,11 +3495,12 @@ function New-Ligne([string]$Titre, [string]$Sous, $Droite) {
     return $g
 }
 
-function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false, [string]$Oui = 'OK') {
+function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false, [string]$Oui = 'OK', [string]$Non = 'Annuler') {
     $C = $Script:C
     $C.AlerteTitre.Text = $Titre
     $C.AlerteMessage.Text = $Message
     $C.AlerteOui.Content = $Oui
+    $C.AlerteNon.Content = $Non
     if ($Question) {
         $C.AlerteNon.Visibility = 'Visible'
         [Windows.Controls.Grid]::SetColumn($C.AlerteOui, 2)
@@ -3649,6 +4166,19 @@ function Update-PageSauvegardes {
         $C.TxtSauvRegl2Sous.Text = 'La plus récente : ' + $s[0].LastWriteTime.ToString('dd/MM/yyyy HH:mm')
     }
     $C.BtnRestaurerReglages.IsEnabled = $s.Count -gt 0
+
+    # Packs gardés sur le PC
+    $a = @(Get-ArchivesGardees)
+    if ($a.Count -eq 0) {
+        $C.TxtArchives.Text = 'Aucun pack gardé'
+        $C.TxtArchivesSous.Text = "Après une installation, le pack reste sur ton PC (les $($Script:MaxArchives) derniers) : y revenir se fait en quelques secondes, sans retélécharger."
+    } else {
+        $total = 0L; foreach ($f in $a) { $total += $f.Length }
+        $noms = @($a | ForEach-Object { ($_.Name -split '__')[0] -replace '-', ' ' }) -join ', '
+        $C.TxtArchives.Text = $(if ($a.Count -eq 1) { '1 pack gardé' } else { "$($a.Count) packs gardés" }) + "  ·  $(Format-Taille $total)"
+        $C.TxtArchivesSous.Text = "$noms : réinstallables en quelques secondes, sans retélécharger."
+    }
+    $C.BtnViderArchives.IsEnabled = $a.Count -gt 0
 }
 
 # ---- Opérations
@@ -3907,6 +4437,16 @@ function ConvertTo-DateSortie([string]$Texte) {
 
 function Get-PackALaUne {
     $nom = [string]$Script:Config.a_la_une.pack
+    # Pack « à la une à sa sortie » (7734 Studio) : il prend la place dès qu'il sort,
+    # sauf si un autre pack a été choisi à la main après sa sortie
+    $auto = @($Script:Packs | Where-Object { -not $_.perso -and $_.une_a_sortie -and (Get-DateSortieIso $_) } |
+              Sort-Object @{ Expression = { (Get-DateSortieIso $_).UtcDateTime } } -Descending) | Select-Object -First 1
+    if ($auto) {
+        $manuel = $null
+        $dm = [DateTimeOffset]::MinValue
+        if ($Script:Config.a_la_une.date -and [DateTimeOffset]::TryParse([string]$Script:Config.a_la_une.date, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$dm)) { $manuel = $dm }
+        if (-not $manuel -or (Get-DateSortieIso $auto) -gt $manuel) { return $auto }
+    }
     $p = $Script:Packs | Where-Object { $_.nom -eq $nom } | Select-Object -First 1
     if (-not $p -and $Script:Packs.Count -gt 0) { $p = $Script:Packs[0] }
     return $p
@@ -4275,6 +4815,7 @@ function Update-PageCommu {
     $C = $Script:C
     $cfg = $Script:Config
     $C.BtnDiscord.Visibility = 'Collapsed'   # pas d'invitation au serveur Discord depuis l'appli
+    Update-ZoneCommande
 
     # Sondage
     if (Test-SondageActif) {
@@ -4321,6 +4862,7 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
     if (-not $p.lien) { Request-AccesPack $p; return }
     $etat = Get-EtatPack $p @(Get-Couches $Script:CheminFiveM)
     $taille = if ($p.taille) { " ($($p.taille))" } else { '' }
+    $dejaLa = [bool](Get-ArchiveGardee $p)
 
     if (-not $DejaConfirme) {
         if ($etat -eq 'ajour') {
@@ -4341,6 +4883,7 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
             }
             $bouton = 'Installer'
         }
+        if ($dejaLa) { $msg += ' Ce pack est déjà sur ton PC : pas de téléchargement, c''est prêt en quelques secondes.' }
         if ($etat -ne 'ajour' -and -not (Show-Alerte $titre $msg $true $bouton)) { return }
     } else {
         $propre = $true
@@ -4352,11 +4895,17 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
         $Script:NomOperation = [string]$p.nom
     }
     $libelle = if ($etat -eq 'maj') { 'Mise à jour…' } else { 'Installation…' }
+    $Script:JouerApres = $false
     Invoke-Operation $C.BtnInstaller $libelle {
         Install-Pack $Script:PackEnCours $Script:CheminFiveM $Script:PropreEnCours
         Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
-        $null = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. Lancez FiveM pour en profiter. En cas de souci, passez par Backup."
+        if (Get-ExeFiveM) {
+            $Script:JouerApres = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. En cas de souci, passez par Backup." $true 'Jouer' 'Plus tard'
+        } else {
+            $null = Show-Alerte "C'est prêt" "« $($Script:PackEnCours.nom) » est installé et à jour. Lancez FiveM pour en profiter. En cas de souci, passez par Backup."
+        }
     }
+    if ($Script:JouerApres) { $Script:JouerApres = $false; Start-Jouer }
 }
 
 function Update-EtatsPacks {
@@ -4369,6 +4918,7 @@ function Update-EtatsPacks {
     }
     $Script:C.ListePacks.Items.Refresh()
     Update-Affiches   # affiches du carrousel et de la page « Packs » (badge Installé, etc.)
+    Update-CarteJouer
 }
 
 function Invoke-VerifMajPacks {
@@ -4927,7 +5477,7 @@ function Start-Interface {
     $Script:EchelleImages = [Math]::Max(1.0, $Script:FormatEcran.Reel)
     $config = Get-Config
     $Script:Config = $config
-    $Script:PacksPublics = @($config.packs)
+    Set-Catalogue $config   # packs et actualités programmés dans 7734 Studio : cachés jusqu'à leur sortie
     $Script:PacksPerso = @()
     $Script:Packs = $Script:PacksPublics
     $Script:Depot = [string]$config.depot_github
@@ -4983,7 +5533,9 @@ function Start-Interface {
             'CarteDerniereActu', 'TxtDerniereTitre', 'TxtDerniereTexte', 'BtnVoirCommu',
             'BadgePerf', 'TxtPerf', 'AvertPerf', 'TxtAvertPerf', 'ZoneGalerie', 'GalImage', 'GalPrec', 'GalSuiv', 'TxtGalCompte', 'GalMiniatures',
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
-            'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant'
+            'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant',
+            'CarteJouer', 'BtnJouer', 'TxtJouer', 'TxtJouerSous', 'TxtArchives', 'TxtArchivesSous', 'BtnViderArchives',
+            'ZoneCommande', 'TxtCmdAmbiance', 'SegCmdStyle', 'SegCmdFps', 'TxtCmdMessage', 'TxtCmdInfo', 'BtnCommander'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
     $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
@@ -5110,6 +5662,7 @@ function Start-Interface {
     try { Clear-TelechargementsAnciens } catch { }
     $Script:EstAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     Initialize-PageReglages
+    Initialize-Commande
     Reset-PageImport
 
     # ---- Événements : fenêtre
@@ -5284,7 +5837,22 @@ function Start-Interface {
         [Windows.Clipboard]::SetText($s.Id)
         $null = Show-Alerte 'Identifiant copié' "Ton identifiant Discord ($($s.Id)) est dans le presse-papiers. Envoie-le à 7734 pour qu'un pack perso te soit attribué."
     })
-    $win.Add_Closed({ try { Stop-ConnexionDiscord } catch { } })
+    $win.Add_Closed({
+        try { Stop-ConnexionDiscord } catch { }
+        if ($Script:IconeNotif) { $Script:IconeNotif.Visible = $false; $Script:IconeNotif.Dispose() }
+    })
+
+    # ---- Jouer, commande de pack perso, packs gardés
+    $C.BtnJouer.Add_Click({ Start-Jouer })
+    $C.BtnCommander.Add_Click({ Send-Commande })
+    $C.BtnViderArchives.Add_Click({
+        $n = @(Get-ArchivesGardees).Count
+        if ($n -eq 0) { return }
+        if (-not (Show-Alerte 'Libérer la place ?' 'Les packs gardés sur ce PC seront supprimés. Tes packs installés restent en place ; pour revenir à un autre pack, il faudra simplement le retélécharger.' $true 'Libérer')) { return }
+        $libere = Clear-ArchivesGardees
+        Update-PageSauvegardes
+        $null = Show-Alerte 'Place libérée' "$(Format-Taille $libere) libérés."
+    })
 
     $C.BtnVanilla.Add_Click({
         if (-not (Show-Alerte 'Passer en jeu vanilla ?' 'Mods, ReShade et ENB seront mis de côté (rien n''est supprimé). Pour retrouver ton pack : « Quitter le vanilla » sur cette page.' $true 'Passer en vanilla')) { return }
@@ -5333,6 +5901,32 @@ function Start-Interface {
     Update-Installe
     Update-EtatsPacks
     Update-BadgeCommu
+    Update-CarteJouer
+
+    if (-not $Capture) {
+        # Ce qui est déjà visible au lancement n'est pas annoncé en notification
+        try { Send-Nouveautes -Silencieux } catch { }
+        $Script:DerniereVerif = Get-Date
+        # Retour sur la fenêtre : packs perso et catalogue rafraîchis (au plus une fois par minute)
+        $win.Add_Activated({
+            Update-CarteJouer
+            if (((Get-Date) - $Script:DerniereVerif).TotalSeconds -ge 60) { Start-VerifFond }
+        })
+        # Toutes les 5 s : état de FiveM (bouton Jouer) ; toutes les 10 min : nouveautés
+        $Script:TicsVerif = 0
+        $Script:MinuteurJouer = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurJouer.Interval = [TimeSpan]::FromSeconds(5)
+        $Script:MinuteurJouer.Add_Tick({
+            if ($Script:Fenetre.WindowState -ne 'Minimized') { Update-CarteJouer }
+            $Script:TicsVerif++
+            # Toutes les minutes : un pack ou une actualité programmé vient-il de sortir ?
+            if ($Script:TicsVerif % 12 -eq 0 -and -not $Script:Occupe -and (Get-SignatureVisibles) -ne $Script:SignatureVisibles) {
+                try { Show-Sorties } catch { }
+            }
+            if ($Script:TicsVerif -ge 120) { $Script:TicsVerif = 0; Start-VerifFond }
+        })
+        $Script:MinuteurJouer.Start()
+    }
 
     # Une fois la fenêtre dessinée : vérification des mises à jour, puis tutoriel au premier lancement
     $param = Get-Parametres
