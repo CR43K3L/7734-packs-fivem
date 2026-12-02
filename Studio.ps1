@@ -344,6 +344,24 @@ function Get-SortiesPubliques {
     return $res
 }
 
+function Set-NouveautesPack($Pack, [string]$Texte) {
+    # Une entrée par version dans « historique » (la plus récente en premier). Texte vide : l'entrée disparaît.
+    $v = [string]$Pack.version
+    if (-not $v) { return }
+    $Texte = $Texte.Trim()
+    $liste = New-Object Collections.Generic.List[object]
+    $trouve = $false
+    foreach ($e in @($Pack.historique | Where-Object { $_ })) {
+        if ([string]$e.version -eq $v) {
+            $trouve = $true
+            if ($Texte) { $liste.Add([pscustomobject][ordered]@{ version = $v; date = [string]$e.date; texte = $Texte }) }
+        } else { $liste.Add($e) }
+    }
+    if (-not $trouve -and $Texte) { $liste.Insert(0, [pscustomobject][ordered]@{ version = $v; date = (Get-Date).ToString('yyyy-MM-dd'); texte = $Texte }) }
+    if ($liste.Count) { Set-Prop $Pack 'historique' ([object[]]$liste.ToArray()) }
+    elseif ($Pack.PSObject.Properties['historique']) { $Pack.PSObject.Properties.Remove('historique') }
+}
+
 function Get-Slug([string]$Texte) {
     $t = $Texte.Normalize([Text.NormalizationForm]::FormD)
     $t = -join ($t.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })
@@ -811,6 +829,9 @@ $Script:Xaml = @'
                 </StackPanel>
               </Grid>
               <TextBlock Style="{StaticResource Aide}" Text="Nouveau lien Drive, ou nouvelle version : les joueurs qui ont ce pack reçoivent « Mise à jour disponible » au lancement."/>
+              <TextBlock x:Name="TxtNouveautesTitre" Text="Nouveautés de cette version" Style="{StaticResource Etiquette}"/>
+              <TextBox x:Name="TxtNouveautes" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="70" VerticalScrollBarVisibility="Auto"/>
+              <TextBlock x:Name="TxtHistorique" Style="{StaticResource Aide}"/>
               <Border CornerRadius="10" Style="{StaticResource Verre}" Padding="14,10" Margin="0,16,0,0">
                 <Grid>
                   <StackPanel>
@@ -1220,6 +1241,8 @@ function Show-PackForm {
     $C.TxtLien.Text = [string]$p.lien
     $C.TxtTaille.Text = [string]$p.taille
     $C.TxtVersion.Text = [string]$p.version
+    Update-ZoneNouveautes
+    $C.TxtVersion.Text = [string]$p.version
     $C.ChkGta.IsChecked = [bool]$p.dossier_gta
     $C.ChkPerso.IsChecked = [bool]$p.perso
     $C.ZoneProprietaires.Visibility = if ($p.perso) { 'Visible' } else { 'Collapsed' }
@@ -1275,6 +1298,25 @@ function Update-ListePacks([int]$Selection) {
     $C.LstPacks.ItemsSource = $Script:ListePacks
     if ($Script:ListePacks.Count -gt 0) { $C.LstPacks.SelectedIndex = [Math]::Max(0, [Math]::Min($Selection, $Script:ListePacks.Count - 1)) }
     Show-PackForm
+}
+
+function Update-ZoneNouveautes {
+    $C = $Script:S
+    $p = $C.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $avant = $Script:Chargement
+    $Script:Chargement = $true
+    try {
+        $v = [string]$p.version
+        $e = @($p.historique | Where-Object { $_ -and [string]$_.version -eq $v }) | Select-Object -First 1
+        $C.TxtNouveautes.IsEnabled = [bool]$v
+        $C.TxtNouveautes.Text = if ($v -and $e) { [string]$e.texte } else { '' }
+        $C.TxtNouveautesTitre.Text = if ($v) { "Nouveautés de la version $v" } else { 'Nouveautés de cette version' }
+        $autres = @($p.historique | Where-Object { $_ -and [string]$_.version -ne $v } | ForEach-Object { [string]$_.version })
+        $C.TxtHistorique.Text = if (-not $v) { 'Indique une version du pack pour écrire ce qui change : les joueurs le voient sur la page du pack et dans la notification de mise à jour.' }
+            elseif ($autres.Count) { 'Affiché aux joueurs avec les versions précédentes : ' + ($autres -join ', ') + '.' }
+            else { 'Affiché aux joueurs sur la page du pack et dans la notification de mise à jour.' }
+    } finally { $Script:Chargement = $avant }
 }
 
 function Set-ChampPack([string]$Nom, $Valeur) {
@@ -1778,7 +1820,7 @@ function Start-Studio {
     $Script:S = @{}
     $noms = 'BtnFermer', 'BtnReduire', 'Logo', 'PointEtat', 'TxtEtat', 'TxtEtatSous', 'BtnPublier', 'Nav',
             'PagePacks', 'BtnPackAjouter', 'BtnPackHaut', 'BtnPackBas', 'BtnPackSuppr', 'LstPacks', 'FormPack', 'TxtNom', 'TxtDescription',
-            'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'CompS', 'BtnCompAjouter',
+            'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'TxtNouveautesTitre', 'TxtNouveautes', 'TxtHistorique', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'CompS', 'BtnCompAjouter',
             'PageActus', 'BtnActuAjouter', 'BtnActuHaut', 'BtnActuBas', 'BtnActuSuppr', 'LstActus', 'FormActu', 'TxtActuTitre',
             'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
@@ -1840,7 +1882,14 @@ function Start-Studio {
     $C.TxtDescription.Add_TextChanged({ Set-ChampPack 'description' $Script:S.TxtDescription.Text })
     $C.TxtLien.Add_TextChanged({ Set-ChampPack 'lien' $Script:S.TxtLien.Text.Trim() })
     $C.TxtTaille.Add_TextChanged({ Set-ChampPack 'taille' $Script:S.TxtTaille.Text; if (-not $Script:Chargement) { $Script:S.LstPacks.Items.Refresh() } })
-    $C.TxtVersion.Add_TextChanged({ Set-ChampPack 'version' $Script:S.TxtVersion.Text.Trim() })
+    $C.TxtVersion.Add_TextChanged({ Set-ChampPack 'version' $Script:S.TxtVersion.Text.Trim(); if (-not $Script:Chargement) { Update-ZoneNouveautes } })
+    $C.TxtNouveautes.Add_TextChanged({
+        if ($Script:Chargement) { return }
+        $p = $Script:S.LstPacks.SelectedItem
+        if (-not $p) { return }
+        Set-NouveautesPack $p $Script:S.TxtNouveautes.Text
+        Set-Modifie
+    })
     $C.ChkGta.Add_Click({ Set-ChampPack 'dossier_gta' ([bool]$Script:S.ChkGta.IsChecked) })
     $C.ChkPerso.Add_Click({
         $C = $Script:S

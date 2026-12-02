@@ -1037,7 +1037,7 @@ function Install-Pack($Pack, [string]$FiveM, [bool]$Propre = $false) {
     [IO.Directory]::CreateDirectory($temp) | Out-Null
     # Dossier persistant : un téléchargement interrompu reprend à la prochaine installation
     [IO.Directory]::CreateDirectory($Script:DossierTelechargements) | Out-Null
-    $archive = Join-Path $Script:DossierTelechargements ((Get-DriveId ([string]$Pack.lien)) + '.zip')
+    $archive = Join-Path $Script:DossierTelechargements (Get-NomTelechargement $Pack)
     try {
         $gardee = Get-ArchiveGardee $Pack
         if ($gardee) {
@@ -1139,6 +1139,52 @@ function Clear-TelechargementsAnciens {
     if (-not (Test-Path -LiteralPath $Script:DossierTelechargements)) { return }
     Get-ChildItem -LiteralPath $Script:DossierTelechargements -File -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function Get-NomTelechargement($Pack) {
+    # Lié au fichier Drive ET à la version : un fichier remplacé sur Drive (nouvelle version, même lien)
+    # ne reprend jamais la fin d'un téléchargement de l'ancienne version
+    $id = $null; try { $id = Get-DriveId ([string]$Pack.lien) } catch { }
+    if (-not $id) { return $null }
+    $v = ([string]$Pack.version) -replace '[^A-Za-z0-9.-]', '-'
+    if ($v) { return "${id}_$v.zip" }
+    return "$id.zip"
+}
+
+function Get-TelechargementInterrompu($Pack) {
+    # Octets déjà reçus d'un téléchargement coupé de ce pack (0 s'il n'y en a pas)
+    $nom = Get-NomTelechargement $Pack
+    if (-not $nom) { return 0L }
+    $f = Join-Path $Script:DossierTelechargements "$nom.part"
+    if ([IO.File]::Exists($f)) { return (New-Object IO.FileInfo($f)).Length }
+    return 0L
+}
+
+# ---- Historique des versions d'un pack (rempli dans 7734 Studio, le plus récent en premier)
+
+function Get-HistoriquePack($Pack) {
+    return @($Pack.historique | Where-Object { $_ -and ([string]$_.texte).Trim() })
+}
+
+function Get-VersionInstallee($Pack, $Couches) {
+    $c = @($Couches | Where-Object { $_.Etat.type -eq 'pack' -and $_.Etat.nom -eq $Pack.nom }) | Select-Object -Last 1
+    if ($c) { return [string]$c.Etat.version }
+    return $null
+}
+
+function Get-NouveautesDepuis($Pack, [string]$VersionInstallee) {
+    # Versions sorties depuis celle installée (toutes celles listées avant elle)
+    $h = Get-HistoriquePack $Pack
+    if (-not $VersionInstallee) { return @($h | Select-Object -First 1) }
+    $res = @()
+    foreach ($e in $h) { if ([string]$e.version -eq $VersionInstallee) { break }; $res += $e }
+    return $res
+}
+
+function Format-DateHistorique([string]$Date) {
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { return $d.ToString('dd/MM/yyyy') }
+    return $Date
 }
 
 function Install-PackDepuisArchive($Pack, [string]$Archive, [string]$FiveM, [string]$Temp, [bool]$Propre) {
@@ -1782,7 +1828,11 @@ function Get-Nouveautes {
             $res.Add([pscustomobject]@{ Cle = "pack:$nom"; Titre = "Nouveau pack : $nom"; Texte = 'Disponible maintenant dans l''appli 7734.'; Pack = $nom })
         }
         if ($Script:CheminFiveM -and (Get-EtatPack $p $couches) -eq 'maj') {
-            $res.Add([pscustomobject]@{ Cle = "maj:${nom}:$($p.version):$($p.lien)"; Titre = "Mise à jour de $nom"; Texte = 'Une nouvelle version de ton pack est disponible. Clique pour l''installer.'; Pack = $nom })
+            # Le texte de la nouvelle version (Studio) remplace le message générique
+            $quoi = @(Get-HistoriquePack $p | Where-Object { [string]$_.version -eq [string]$p.version }) | Select-Object -First 1
+            $texteMaj = if ($quoi) { (([string]$quoi.texte).Trim() -split "`r?`n")[0] } else { 'Une nouvelle version de ton pack est disponible. Clique pour l''installer.' }
+            if ($texteMaj.Length -gt 180) { $texteMaj = $texteMaj.Substring(0, 177) + '...' }
+            $res.Add([pscustomobject]@{ Cle = "maj:${nom}:$($p.version):$($p.lien)"; Titre = "Mise à jour de $nom"; Texte = $texteMaj; Pack = $nom })
         }
     }
     return , $res
@@ -2784,6 +2834,14 @@ $Script:Xaml = @'
                 </StackPanel>
               </Border>
 
+              <!-- Historique des versions (rempli dans 7734 Studio) -->
+              <StackPanel x:Name="ZoneHistorique" Visibility="Collapsed">
+                <TextBlock Text="Nouveautés" Style="{StaticResource Rubrique}"/>
+                <Border Style="{StaticResource Verre}" CornerRadius="18" Padding="24,18">
+                  <StackPanel x:Name="ListeHistorique"/>
+                </Border>
+              </StackPanel>
+
               <!-- Galerie de captures en jeu -->
               <StackPanel x:Name="ZoneGalerie" Visibility="Collapsed">
                 <TextBlock Text="Galerie" Style="{StaticResource Rubrique}"/>
@@ -3581,17 +3639,28 @@ function Update-Installe {
     $i = $Script:IndexPack
     if ($i -ge 0) {
         $p = $Script:Packs[$i]
-        if ($Script:Occupe -and $Script:PackEnCours -and $Script:PackEnCours.nom -eq $p.nom) {
+        $enCours = $Script:Occupe -and $Script:PackEnCours -and $Script:PackEnCours.nom -eq $p.nom
+        $etatPack = Get-EtatPack $p $couches
+        # Téléchargement coupé (réseau, appli fermée) : il reprendra là où il s'est arrêté
+        $partiel = if ($etatPack -ne 'ajour' -and -not $enCours) { Get-TelechargementInterrompu $p } else { 0L }
+        $morceaux = @()
+        if ($p.version) { $morceaux += "Version $($p.version)" }
+        if ($partiel -gt 0) { $morceaux += "$(Format-Taille $partiel) déjà téléchargés" }
+        elseif ($p.taille) { $morceaux += "$($p.taille) à télécharger" }
+        $C.TxtVersion.Text = $morceaux -join '  ·  '
+        Show-HistoriquePack $p
+        if ($enCours) {
             # On revient sur le pack en cours d'installation pendant l'opération
             $C.BtnInstaller.Content = 'Installation…'
             $C.BtnInstaller.Background = $Script:BrosseAccent
             return
         }
-        $etatPack = Get-EtatPack $p $couches
-        $C.BtnInstaller.Content = switch ($etatPack) {
-            'ajour' { 'Installé  ✓' }
-            'maj'   { 'Mettre à jour' }
-            default { 'Installer' }
+        $C.BtnInstaller.Content = if ($partiel -gt 0) { 'Reprendre le téléchargement' } else {
+            switch ($etatPack) {
+                'ajour' { 'Installé  ✓' }
+                'maj'   { 'Mettre à jour' }
+                default { 'Installer' }
+            }
         }
         # Gris quand il n'y a rien à faire (comme « Ouvrir » sur l'App Store), couleur de la marque sinon
         if ($etatPack -eq 'ajour') {
@@ -3669,10 +3738,6 @@ function Show-Pack([int]$Index) {
     $C.TxtKickerPack.Text = if ($p.perso) { 'PACK PERSO  ·  RIEN QUE POUR TOI' } else { 'PACK GRAPHIQUE FIVEM' }
     $C.TxtEtiquette.Text = $n.Etiquette
     $C.BadgeEtiquette.Visibility = if ($n.Etiquette) { 'Visible' } else { 'Collapsed' }
-    $morceaux = @()
-    if ($p.version) { $morceaux += "Version $($p.version)" }
-    if ($p.taille) { $morceaux += "$($p.taille) à télécharger" }
-    $C.TxtVersion.Text = $morceaux -join '  ·  '
     $C.TxtDesc.Text = [string]$p.description
     $chemin = $null
     if ($p.image) { $chemin = Get-ImageApercu ([string]$p.image) }
@@ -4378,6 +4443,57 @@ function Set-ImageGalerie([int]$Index) {
     }
 }
 
+function Show-HistoriquePack($Pack) {
+    # « Nouveautés » : une ligne par version ; celles que le joueur n'a pas encore sont marquées
+    $C = $Script:C
+    $C.ListeHistorique.Children.Clear()
+    $h = Get-HistoriquePack $Pack
+    if ($h.Count -eq 0) { $C.ZoneHistorique.Visibility = 'Collapsed'; return }
+    $C.ZoneHistorique.Visibility = 'Visible'
+    $nouvelles = @()
+    $couches = @(); if ($Script:CheminFiveM) { $couches = @(Get-Couches $Script:CheminFiveM) }
+    if ((Get-EtatPack $Pack $couches) -eq 'maj') { $nouvelles = @(Get-NouveautesDepuis $Pack (Get-VersionInstallee $Pack $couches) | ForEach-Object { [string]$_.version }) }
+    $blanc = New-Object Windows.Media.SolidColorBrush([Windows.Media.Color]::FromArgb(0xE6, 255, 255, 255))
+    $gris = New-Object Windows.Media.SolidColorBrush([Windows.Media.Color]::FromArgb(0x99, 255, 255, 255))
+    $n = 0
+    foreach ($e in $h) {
+        $bloc = New-Object Windows.Controls.StackPanel
+        if ($n -gt 0) { $bloc.Margin = New-Object Windows.Thickness(0, 16, 0, 0) }
+        $tete = New-Object Windows.Controls.StackPanel
+        $tete.Orientation = 'Horizontal'
+        $t = New-Object Windows.Controls.TextBlock
+        $t.Text = if ([string]$e.version) { "Version $($e.version)" } else { 'Version' }
+        $t.FontSize = 15; $t.FontWeight = 'SemiBold'; $t.Foreground = [Windows.Media.Brushes]::White
+        $null = $tete.Children.Add($t)
+        if ($e.date) {
+            $dt = New-Object Windows.Controls.TextBlock
+            $dt.Text = '  ·  ' + (Format-DateHistorique ([string]$e.date))
+            $dt.FontSize = 13; $dt.Foreground = $gris; $dt.VerticalAlignment = 'Center'
+            $null = $tete.Children.Add($dt)
+        }
+        if ($nouvelles -contains [string]$e.version) {
+            $badge = New-Object Windows.Controls.Border
+            $badge.CornerRadius = New-Object Windows.CornerRadius(6)
+            $badge.Padding = New-Object Windows.Thickness(7, 1, 7, 1)
+            $badge.Margin = New-Object Windows.Thickness(10, 0, 0, 0)
+            $badge.VerticalAlignment = 'Center'
+            $badge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'Accent')
+            $bt = New-Object Windows.Controls.TextBlock
+            $bt.Text = 'NOUVEAU POUR TOI'; $bt.FontSize = 10.5; $bt.FontWeight = 'Bold'; $bt.Foreground = [Windows.Media.Brushes]::White
+            $badge.Child = $bt
+            $null = $tete.Children.Add($badge)
+        }
+        $null = $bloc.Children.Add($tete)
+        $tx = New-Object Windows.Controls.TextBlock
+        $tx.Text = ([string]$e.texte).Trim()
+        $tx.FontSize = 14; $tx.Foreground = $blanc; $tx.TextWrapping = 'Wrap'; $tx.LineHeight = 21
+        $tx.Margin = New-Object Windows.Thickness(0, 5, 0, 0)
+        $null = $bloc.Children.Add($tx)
+        $null = $C.ListeHistorique.Children.Add($bloc)
+        $n++
+    }
+}
+
 function Show-Galerie($Pack) {
     $C = $Script:C
     $Script:ImagesGalerie = New-Object Collections.ArrayList
@@ -4481,6 +4597,7 @@ function Get-ImageScene($Pack) {
 function Get-BadgeAffiche($Pack, $Couches) {
     if ($Pack.perso) { return 'PERSO' }
     if ((Get-EtatPack $Pack $Couches) -eq 'ajour') { return 'Installé' }
+    if ((Get-TelechargementInterrompu $Pack) -gt 0) { return 'À reprendre' }
     $une = Get-PackALaUne
     if ($une -and $une.nom -eq $Pack.nom) { return 'Pack du mois' }
     return (Split-NomPack ([string]$Pack.nom)).Etiquette
@@ -4873,6 +4990,16 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
         if ($etat -eq 'maj') {
             $titre = "Mettre à jour « $($p.nom) » ?"
             $msg = "La nouvelle version$taille est téléchargée, puis remplace l'ancienne. Votre installation actuelle reste en place jusqu'à la fin du téléchargement."
+            $quoi = @(Get-NouveautesDepuis $p (Get-VersionInstallee $p @(Get-Couches $Script:CheminFiveM)))
+            if ($quoi.Count) {
+                # Court dans la fenêtre : 3 versions au plus, une ligne chacune (le détail est sur la page du pack)
+                $lignes = foreach ($e in @($quoi | Select-Object -First 3)) {
+                    $t = (([string]$e.texte).Trim() -replace '\s*\r?\n\s*', ' ')
+                    if ($t.Length -gt 160) { $t = $t.Substring(0, 157) + '...' }
+                    if ([string]$e.version) { "Version $($e.version) : $t" } else { $t }
+                }
+                $msg = "Nouveautés :`n" + ($lignes -join "`n") + "`n`n" + $msg
+            }
             $bouton = 'Mettre à jour'
         } else {
             $titre = "Installer « $($p.nom) » ?"
@@ -4884,6 +5011,10 @@ function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
             $bouton = 'Installer'
         }
         if ($dejaLa) { $msg += ' Ce pack est déjà sur ton PC : pas de téléchargement, c''est prêt en quelques secondes.' }
+        else {
+            $partiel = Get-TelechargementInterrompu $p
+            if ($partiel -gt 0) { $msg += " Le téléchargement reprend là où il s'était arrêté ($(Format-Taille $partiel) déjà téléchargés)." }
+        }
         if ($etat -ne 'ajour' -and -not (Show-Alerte $titre $msg $true $bouton)) { return }
     } else {
         $propre = $true
@@ -5531,7 +5662,7 @@ function Start-Interface {
             'TxtMoisNom', 'TxtMoisDesc', 'BtnMoisInstaller', 'BtnMoisVoir', 'MoisCouverture', 'CarteProchain', 'GrilleProchain',
             'ProchainFond', 'TxtProchainTitre', 'TxtProchainIndice', 'Compteur', 'CptJ', 'CptH', 'CptM', 'CptS', 'TxtProchainDate',
             'CarteDerniereActu', 'TxtDerniereTitre', 'TxtDerniereTexte', 'BtnVoirCommu',
-            'BadgePerf', 'TxtPerf', 'AvertPerf', 'TxtAvertPerf', 'ZoneGalerie', 'GalImage', 'GalPrec', 'GalSuiv', 'TxtGalCompte', 'GalMiniatures',
+            'BadgePerf', 'TxtPerf', 'AvertPerf', 'TxtAvertPerf', 'ZoneHistorique', 'ListeHistorique', 'ZoneGalerie', 'GalImage', 'GalPrec', 'GalSuiv', 'TxtGalCompte', 'GalMiniatures',
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
             'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant',
             'CarteJouer', 'BtnJouer', 'TxtJouer', 'TxtJouerSous', 'TxtArchives', 'TxtArchivesSous', 'BtnViderArchives',
