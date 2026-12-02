@@ -135,7 +135,8 @@
                  },
     "serveur":  "https://7734-packs.galerneau-romanpro.workers.dev",
     "prochain_pack":  {
-                          "titre":  "PACK NOEL",
-                          "date":  "25/12/2026"
+                          "titre":  "3 PACKS POUR NOEL",
+                          "date":  "25/12/2026",
+                          "indice":  ""
                       }
 }
