@@ -149,6 +149,15 @@
                       },
     "catalogue":  [
                       {
+                          "nom":  "ALEATOIRE",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-aleatoire",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-aleatoire-image.jpg",
+                          "impact":  "leger"
+                      },
+                      {
                           "nom":  "AQUA",
                           "categorie":  "Lampadaires",
                           "description":  "",
