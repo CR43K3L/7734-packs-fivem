@@ -201,6 +201,15 @@
                           "id":  "el-vde-roads",
                           "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-vde-roads-image.png",
                           "impact":  "leger"
+                      },
+                      {
+                          "nom":  "Vegetation Sakura ",
+                          "categorie":  "Route",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-vegetation-sakura",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-vegetation-sakura-image.jpg"
                       }
                   ]
 }
