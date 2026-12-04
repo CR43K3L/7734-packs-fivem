@@ -122,6 +122,113 @@ quoi faire : se connecter avec Discord. Un compte qui n'est pas membre du serveu
 **Rendre un pack perso gratuit pour les membres** (avec l'accord de la personne) : coupe l'interrupteur
 **Pack perso**, confirme, puis **Publier**. Il rejoint ton catalogue, avec les mêmes règles que tes packs.
 
+## Communauté : packs des joueurs (v2.0)
+
+Les joueurs composent leurs packs à partir du catalogue d'éléments (ids `el-...` de la clé `catalogue` de
+`packs.json`), les gardent privés ou les publient dans la Communauté. Le serveur ne stocke que la recette : les liens
+Drive des éléments restent dans la carte `liens` donnée par `/packs` aux membres.
+Recolle la version de `worker.js` qui contient ces routes dans Cloudflare (**Edit code**, puis **Deploy**) : rien à
+régler en plus (même stockage KV `PACKS`).
+
+### Règles communes
+
+- Toutes les routes joueur demandent l'en-tête `Authorization: Bearer <jeton>` (le jeton reçu à la connexion).
+  Sans session valide : `401 {"erreur":"SESSION_INVALIDE"}`.
+- Comme pour `/packs`, si la réponse contient `jeton`, l'appli doit garder ce nouveau jeton à la place de l'ancien.
+- Réservé aux **membres** du serveur Discord (`403 {"erreur":"RESERVE_AUX_MEMBRES"}`), sauf lister et supprimer ses
+  propres packs, pour qu'un ancien membre puisse faire le ménage.
+- Corps en JSON (`Content-Type: application/json`), 16 Ko au maximum (`413 TROP_GROS`), sinon `400 JSON_INVALIDE`.
+- Erreurs : `{"erreur":"CODE"}` avec le statut HTTP indiqué. Méthode non prévue : `405 METHODE`.
+- Dates : secondes Unix (comme `date` dans les avis).
+
+### Le pack tel que le renvoie le serveur
+
+```json
+{
+  "id": "jp-k3v9x0q2ma",
+  "nom": "Nuit à Vinewood",
+  "description": "Routes sombres et néons",
+  "auteur": { "id": "42", "pseudo": "Esteban", "avatar": "hash-avatar-discord-ou-null" },
+  "elements": ["el-routes-hd", "el-neons"],
+  "reshade": "el-reshade-nuit",
+  "enb": null,
+  "public": true,
+  "cree": 1796351407,
+  "modifie": 1796351407,
+  "likes": 3,
+  "installations": 7,
+  "aime": true,
+  "installe": false
+}
+```
+
+- `aime` / `installe` : ce que le joueur connecté a fait sur ce pack.
+- `modere: true` n'apparaît que pour l'auteur, quand l'admin a retiré son pack de la Communauté.
+- Qui a liké ou installé n'est jamais envoyé, seulement les nombres.
+
+### Recette envoyée par l'appli (création et modification)
+
+```json
+{ "nom": "Nuit à Vinewood", "description": "...", "elements": ["el-routes-hd", "el-neons"],
+  "reshade": "el-reshade-nuit", "enb": null, "public": false }
+```
+
+| Champ | Règle | Erreur (400) |
+|---|---|---|
+| `nom` | texte, 1 à 40 caractères (espaces autour retirés) | `NOM_INVALIDE` |
+| `description` | texte facultatif, 500 caractères max, retours à la ligne gardés | `DESCRIPTION_INVALIDE` |
+| `elements` | 1 à 150 ids `el-[a-z0-9-]` (60 caractères max après `el-`), sans doublon | `ELEMENTS_INVALIDES` |
+| `reshade` | facultatif : un id `el-...` ou `null` | `RESHADE_INVALIDE` |
+| `enb` | facultatif : un id `el-...` ou `null` | `ENB_INVALIDE` |
+| `public` | facultatif, booléen (`false` par défaut) | `PUBLIC_INVALIDE` |
+
+Tout autre champ est ignoré : `id`, `auteur`, `cree`, `modifie`, likes et installations sont fixés par le serveur
+(l'auteur vient toujours de la session Discord). Le serveur vérifie le format des ids, pas qu'ils existent dans le
+catalogue : l'appli ignore ceux qu'elle ne connaît pas.
+
+### Routes joueur
+
+| Route | Rôle | Réponse |
+|---|---|---|
+| `GET /mes-packs` | mes packs, privés compris (les plus récents d'abord) | `{"packs":[pack...],"max":10}` |
+| `POST /mes-packs` | créer un pack (corps = recette) | `201 {"pack":pack}` |
+| `PUT /mes-packs?id=<id>` | modifier son pack (corps = recette complète, remplace l'ancienne) | `{"pack":pack}` |
+| `DELETE /mes-packs?id=<id>` | supprimer son pack | `{"ok":true}` |
+| `GET /communaute` | packs publics de la Communauté (les plus récents d'abord) | `{"packs":[pack...]}` |
+| `GET /communaute/pack?id=<id>` | fiche d'un pack public (ou d'un de mes packs) | `{"pack":pack}` |
+| `POST /communaute/like?id=<id>` | liker | `{"id","likes","installations","aime","installe"}` |
+| `DELETE /communaute/like?id=<id>` | retirer son like | idem |
+| `POST /communaute/installation?id=<id>` | signaler une installation | idem |
+
+- Un pack d'un autre joueur qui n'est pas public (ou qui a été retiré) : `404 PACK_INCONNU`, comme un id inexistant.
+  Modifier ou supprimer le pack d'un autre : `404 PACK_INCONNU` aussi.
+- Passer `public` à `true` publie le pack, à `false` le retire de la Communauté (likes et installations gardés).
+- Un like par membre et par pack ; une installation comptée au plus une fois par membre et par pack. Répéter
+  l'appel ne change rien et ne renvoie pas d'erreur : l'appli peut signaler chaque installation sans se poser de question.
+
+### Limites
+
+- 10 packs par membre (`409 {"erreur":"TROP_DE_PACKS","max":10}`).
+- Anti-spam, par membre et par tranche de 10 minutes : 30 créations / modifications / suppressions, 60 likes,
+  retraits de like ou installations (`429 TROP_DE_REQUETES`). Un appel qui ne change rien ne compte pas.
+- Un pack retiré par l'admin ne peut pas être republié par son auteur (`403 PACK_MODERE`) ; il reste dans ses packs.
+
+### Modération (7734 Studio, en-tête `X-Cle-Admin`)
+
+| Route | Rôle | Réponse |
+|---|---|---|
+| `GET /admin/communaute` | tous les packs publics | `{"packs":[pack...]}` |
+| `DELETE /admin/communaute?id=<id>` | retirer le pack de la Communauté (il redevient privé, marqué modéré) | `{"ok":true,"retire":true}` |
+| `DELETE /admin/communaute?id=<id>&supprimer=1` | supprimer complètement le pack | `{"ok":true,"supprime":true}` |
+
+Mauvaise clé : `403 CLE_ADMIN_INVALIDE`. Id inconnu : `404 PACK_INCONNU`.
+
+### Tests
+
+`node serveur/tests/test_worker.mjs serveur/worker.js` lance tous les tests (Discord et KV simulés).
+`node serveur/tests/serveur_local.mjs serveur/worker.js` sert le Worker sur `http://127.0.0.1:8787` pour brancher
+l'appli en local (code Discord `BON` = membre, `AUTRE` = non membre).
+
 ## Ce qui est protégé, et ce qui ne l'est pas
 
 - Les liens Google Drive ne sont envoyés qu'aux membres du serveur (mes packs) ou aux comptes autorisés (packs perso).

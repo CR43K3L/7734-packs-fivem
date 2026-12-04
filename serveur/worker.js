@@ -5,7 +5,10 @@
 // - Packs perso : entièrement ici, donnés seulement aux comptes Discord autorisés.
 // - L'appartenance au serveur Discord est revérifiée toutes les 12 h : un membre parti ou banni perd l'accès.
 //
-// Routes : /connexion -> Discord -> /retour (renvoie un jeton à l'appli), /packs (joueur), /admin/packs (7734 Studio)
+// - Communauté (v2.0) : les joueurs composent leurs packs (recettes d'éléments el-...), privés ou publiés, avec likes.
+//
+// Routes : /connexion -> Discord -> /retour (renvoie un jeton à l'appli), /packs (joueur), /admin/packs (7734 Studio),
+//          /avis, /commande, /mes-packs, /communaute[/pack|/like|/installation], /admin/communaute (voir GUIDE.md)
 //
 // Réglages Cloudflare (Settings > Variables and Secrets) :
 //   DISCORD_CLIENT_ID      identifiant de l'application Discord (texte)
@@ -338,6 +341,227 @@ async function commande(request, env) {
   return json({ ok: true, ...extra });
 }
 
+// ---- Communauté (v2.0) : packs composés par les joueurs à partir du catalogue d'éléments (ids el-...)
+//
+// Stockage KV :
+//   jpack:<id>     le pack complet (source de vérité), avec la liste privée des likes et installations (uids)
+//   jmembre:<uid>  ids des packs du membre
+//   commu          copie des packs publics (pour lister en une seule lecture)
+//   quota:<type>:<uid>  compteur anti-spam
+// L'auteur vient toujours de la session Discord, jamais du corps de la requête.
+
+const MAX_PACKS_MEMBRE = 10;
+const MAX_ELEMENTS = 150;
+const MAX_NOM = 40;
+const MAX_DESCRIPTION = 500;
+const MAX_CORPS = 16 * 1024;          // octets
+const MAX_COMPTEUR = 5000;            // likes ou installations gardés par pack
+const CLE_KV_COMMU = 'commu';
+const FENETRE_QUOTA = 10 * 60;        // 10 minutes
+const QUOTAS = { ecriture: 30, reaction: 60 };   // créer/modifier/supprimer ; liker/installer
+const RE_ELEMENT = /^el-[a-z0-9-]{1,60}$/;
+const RE_ID_PACK = /^jp-[a-z0-9]{10}$/;
+const cleJPack = id => 'jpack:' + id;
+const cleMembre = uid => 'jmembre:' + uid;
+
+function nouvelId() {
+  const alpha = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  return 'jp-' + Array.from(crypto.getRandomValues(new Uint8Array(10)), o => alpha[o % 36]).join('');
+}
+
+// Texte d'un joueur : caractères de contrôle retirés, espaces en trop coupés ; null si trop long ou pas une chaîne
+function texteJoueur(v, max, multiligne) {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') return null;
+  let t = v.replace(multiligne ? /[\u0000-\u0009\u000B-\u001F\u007F]/g : /[\u0000-\u001F\u007F]/g, '').trim();
+  if (multiligne) t = t.replace(/\n{3,}/g, '\n\n');
+  return t.length > max ? null : t;
+}
+
+// Validation stricte de la recette envoyée par l'appli. Renvoie { pack } ou { erreur }
+function validerRecette(d) {
+  if (!estObjet(d)) return { erreur: 'FORMAT_INVALIDE' };
+  const nom = texteJoueur(d.nom, MAX_NOM, false);
+  if (!nom) return { erreur: 'NOM_INVALIDE' };
+  const description = texteJoueur(d.description, MAX_DESCRIPTION, true);
+  if (description === null) return { erreur: 'DESCRIPTION_INVALIDE' };
+  const el = d.elements;
+  if (!Array.isArray(el) || el.length < 1 || el.length > MAX_ELEMENTS) return { erreur: 'ELEMENTS_INVALIDES' };
+  if (!el.every(x => typeof x === 'string' && RE_ELEMENT.test(x)) || new Set(el).size !== el.length) return { erreur: 'ELEMENTS_INVALIDES' };
+  const option = v => (v === undefined || v === null || v === '' ? null : (typeof v === 'string' && RE_ELEMENT.test(v) ? v : undefined));
+  const reshade = option(d.reshade), enb = option(d.enb);
+  if (reshade === undefined) return { erreur: 'RESHADE_INVALIDE' };
+  if (enb === undefined) return { erreur: 'ENB_INVALIDE' };
+  if (d.public !== undefined && typeof d.public !== 'boolean') return { erreur: 'PUBLIC_INVALIDE' };
+  return { pack: { nom, description, elements: [...el], reshade, enb, public: d.public === true } };
+}
+
+// Ce que voit un joueur : sans les listes d'uids, avec les compteurs et son propre état
+function vuePack(p, uid) {
+  const likes = Array.isArray(p.likes) ? p.likes : [], installs = Array.isArray(p.installations) ? p.installations : [];
+  const v = {
+    id: p.id, nom: p.nom, description: p.description, auteur: p.auteur, elements: p.elements, reshade: p.reshade, enb: p.enb,
+    public: p.public, cree: p.cree, modifie: p.modifie,
+    likes: likes.length, installations: installs.length, aime: likes.includes(uid), installe: installs.includes(uid),
+  };
+  if (p.modere && p.auteur && p.auteur.id === uid) v.modere = true;
+  return v;
+}
+
+async function lireJPack(env, id) {
+  if (!RE_ID_PACK.test(id)) return null;
+  const p = await env.PACKS.get(cleJPack(id), 'json');
+  return estObjet(p) ? p : null;
+}
+
+async function lireListe(env, cle) {
+  const l = await env.PACKS.get(cle, 'json');
+  return Array.isArray(l) ? l : [];
+}
+
+// Garde la copie "commu" alignée sur le pack (ajout, mise à jour ou retrait)
+async function majCommu(env, p, retirerId) {
+  let liste = (await lireListe(env, CLE_KV_COMMU)).filter(x => estObjet(x) && x.id !== (p ? p.id : retirerId));
+  if (p && p.public && !p.modere) liste = [p, ...liste];
+  await env.PACKS.put(CLE_KV_COMMU, JSON.stringify(liste));
+}
+
+async function quota(env, type, uid) {
+  // Anti-spam simple : au plus QUOTAS[type] actions par fenêtre de 10 minutes et par membre
+  const cle = `quota:${type}:${uid}`;
+  const q = await env.PACKS.get(cle, 'json');
+  const debut = q && q.debut && maintenant() - q.debut < FENETRE_QUOTA ? q.debut : maintenant();
+  const n = q && q.debut === debut ? q.n : 0;
+  if (n >= QUOTAS[type]) return false;
+  await env.PACKS.put(cle, JSON.stringify({ debut, n: n + 1 }), { expirationTtl: FENETRE_QUOTA + 60 });
+  return true;
+}
+
+async function lireCorps(request) {
+  const brut = await request.text();
+  if (enc.encode(brut).length > MAX_CORPS) return { erreur: 'TROP_GROS', statut: 413 };
+  try { return { d: JSON.parse(brut) }; } catch { return { erreur: 'JSON_INVALIDE', statut: 400 }; }
+}
+
+async function mesPacks(request, url, env) {
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  const uid = s.session.id;
+  const auteur = { id: uid, pseudo: s.session.nom, avatar: s.session.av || null };
+
+  if (request.method === 'GET') {
+    const ids = await lireListe(env, cleMembre(uid));
+    const packs = (await Promise.all(ids.map(id => lireJPack(env, id)))).filter(Boolean);
+    return json({ packs: packs.sort((a, b) => b.modifie - a.modifie).map(p => vuePack(p, uid)), max: MAX_PACKS_MEMBRE, ...extra });
+  }
+
+  if (request.method === 'DELETE') {
+    const id = url.searchParams.get('id') || '';
+    const p = await lireJPack(env, id);
+    if (!p || !p.auteur || p.auteur.id !== uid) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+    if (!(await quota(env, 'ecriture', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+    await env.PACKS.delete(cleJPack(id));
+    await env.PACKS.put(cleMembre(uid), JSON.stringify((await lireListe(env, cleMembre(uid))).filter(x => x !== id)));
+    if (p.public) await majCommu(env, null, id);
+    return json({ ok: true, ...extra });
+  }
+
+  if (request.method !== 'POST' && request.method !== 'PUT') return json({ erreur: 'METHODE', ...extra }, 405);
+  if (!s.membre) return json({ erreur: 'RESERVE_AUX_MEMBRES', ...extra }, 403);
+  const c = await lireCorps(request);
+  if (c.erreur) return json({ erreur: c.erreur, ...extra }, c.statut);
+  const v = validerRecette(c.d);
+  if (v.erreur) return json({ erreur: v.erreur, ...extra }, 400);
+
+  let p;
+  if (request.method === 'POST') {
+    const ids = await lireListe(env, cleMembre(uid));
+    if (ids.length >= MAX_PACKS_MEMBRE) return json({ erreur: 'TROP_DE_PACKS', max: MAX_PACKS_MEMBRE, ...extra }, 409);
+    if (!(await quota(env, 'ecriture', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+    p = { id: nouvelId(), ...v.pack, auteur, cree: maintenant(), modifie: maintenant(), likes: [], installations: [] };
+    await env.PACKS.put(cleJPack(p.id), JSON.stringify(p));
+    await env.PACKS.put(cleMembre(uid), JSON.stringify([...ids, p.id]));
+  } else {
+    const id = url.searchParams.get('id') || '';
+    const ancien = await lireJPack(env, id);
+    if (!ancien || !ancien.auteur || ancien.auteur.id !== uid) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+    if (ancien.modere && v.pack.public) return json({ erreur: 'PACK_MODERE', ...extra }, 403);
+    if (!(await quota(env, 'ecriture', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+    p = { ...ancien, ...v.pack, auteur, modifie: maintenant() };
+    await env.PACKS.put(cleJPack(id), JSON.stringify(p));
+  }
+  if (p.public || request.method === 'PUT') await majCommu(env, p);
+  return json({ pack: vuePack(p, uid), ...extra }, request.method === 'POST' ? 201 : 200);
+}
+
+async function communaute(request, url, env, action) {
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  if (!s.membre) return json({ erreur: 'RESERVE_AUX_MEMBRES', ...extra }, 403);
+  const uid = s.session.id;
+
+  if (action === 'liste') {
+    if (request.method !== 'GET') return json({ erreur: 'METHODE', ...extra }, 405);
+    const liste = (await lireListe(env, CLE_KV_COMMU)).filter(estObjet);
+    return json({ packs: liste.sort((a, b) => b.modifie - a.modifie).map(p => vuePack(p, uid)), ...extra });
+  }
+
+  // Un pack lisible : public (et pas modéré), ou le sien
+  const p = await lireJPack(env, url.searchParams.get('id') || '');
+  const lisible = p && ((p.public && !p.modere) || (p.auteur && p.auteur.id === uid));
+  if (!lisible) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+
+  if (action === 'fiche') {
+    if (request.method !== 'GET') return json({ erreur: 'METHODE', ...extra }, 405);
+    return json({ pack: vuePack(p, uid), ...extra });
+  }
+
+  const champ = action === 'like' ? 'likes' : 'installations';
+  const liste = Array.isArray(p[champ]) ? p[champ] : [];
+  const deja = liste.includes(uid);
+  let nouvelle;
+  if (action === 'like' && request.method === 'DELETE') nouvelle = deja ? liste.filter(x => x !== uid) : null;
+  else if (request.method === 'POST') nouvelle = deja ? null : [...liste, uid].slice(-MAX_COMPTEUR);
+  else return json({ erreur: 'METHODE', ...extra }, 405);
+
+  if (nouvelle) {
+    // Seuls les vrais changements comptent dans le quota (un double clic ne coûte rien)
+    if (!(await quota(env, 'reaction', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+    p[champ] = nouvelle;
+    await env.PACKS.put(cleJPack(p.id), JSON.stringify(p));
+    if (p.public && !p.modere) await majCommu(env, p);
+  }
+  const vue = vuePack(p, uid);
+  return json({ id: p.id, likes: vue.likes, installations: vue.installations, aime: vue.aime, installe: vue.installe, ...extra });
+}
+
+async function adminCommu(request, url, env) {
+  // Modération depuis 7734 Studio : lister les packs publics, retirer un pack de la Communauté (ou le supprimer)
+  if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
+  if (request.method === 'GET') {
+    const liste = (await lireListe(env, CLE_KV_COMMU)).filter(estObjet);
+    return json({ packs: liste.map(p => vuePack(p, '')) });
+  }
+  if (request.method !== 'DELETE') return json({ erreur: 'METHODE' }, 405);
+  const id = url.searchParams.get('id') || '';
+  const p = await lireJPack(env, id);
+  if (!p) return json({ erreur: 'PACK_INCONNU' }, 404);
+  if (url.searchParams.get('supprimer') === '1') {
+    await env.PACKS.delete(cleJPack(id));
+    if (p.auteur && p.auteur.id) {
+      await env.PACKS.put(cleMembre(p.auteur.id), JSON.stringify((await lireListe(env, cleMembre(p.auteur.id))).filter(x => x !== id)));
+    }
+    await majCommu(env, null, id);
+    return json({ ok: true, supprime: true });
+  }
+  p.public = false; p.modere = true;
+  await env.PACKS.put(cleJPack(id), JSON.stringify(p));
+  await majCommu(env, null, id);
+  return json({ ok: true, retire: true });
+}
+
 async function admin(request, env) {
   if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
   if (request.method === 'GET') return json(await lireDonnees(env));
@@ -369,6 +593,12 @@ export default {
       if (url.pathname === '/avis') return await avis(request, url, env);
       if (url.pathname === '/admin/avis') return await adminAvis(request, url, env);
       if (url.pathname === '/commande') return await commande(request, env);
+      if (url.pathname === '/mes-packs') return await mesPacks(request, url, env);
+      if (url.pathname === '/communaute') return await communaute(request, url, env, 'liste');
+      if (url.pathname === '/communaute/pack') return await communaute(request, url, env, 'fiche');
+      if (url.pathname === '/communaute/like') return await communaute(request, url, env, 'like');
+      if (url.pathname === '/communaute/installation') return await communaute(request, url, env, 'installation');
+      if (url.pathname === '/admin/communaute') return await adminCommu(request, url, env);
       if (url.pathname === '/') return json({ service: '7734 packs perso', ok: true });
       return json({ erreur: 'INTROUVABLE' }, 404);
     } catch (e) {
