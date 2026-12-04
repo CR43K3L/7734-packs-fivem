@@ -7,7 +7,7 @@
 //
 // - Communauté (v2.0) : les joueurs composent leurs packs (recettes d'éléments el-...), privés ou publiés, avec likes.
 //
-// Routes : /connexion -> Discord -> /retour (renvoie un jeton à l'appli), /packs (joueur), /admin/packs (7734 Studio),
+// Routes : /connexion -> Discord -> /retour (renvoie un jeton à l'appli), /packs (joueur), /vitrine, /admin/packs (7734 Studio),
 //          /avis, /commande, /mes-packs, /communaute[/pack|/like|/installation], /admin/communaute (voir GUIDE.md)
 //
 // Réglages Cloudflare (Settings > Variables and Secrets) :
@@ -233,6 +233,22 @@ async function packsDuJoueur(request, env) {
   const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liensSortis : {} };
   if (nouveauJeton) reponse.jeton = nouveauJeton;
   return json(reponse);
+}
+
+// ---- Vitrine : les packs perso de tout le monde, en image seulement (jamais le lien ni les propriétaires)
+
+const CHAMPS_VITRINE = ['nom', 'image', 'description', 'version', 'taille', 'id', 'performance'];
+
+async function vitrine(env) {
+  const { packs } = await lireDonnees(env);
+  const liste = packs
+    .filter(p => p && typeof p.nom === 'string' && estSorti(p.sortie))
+    .map(p => {
+      const v = Object.fromEntries(CHAMPS_VITRINE.filter(c => typeof p[c] === 'string' && p[c]).map(c => [c, p[c]]));
+      if (Array.isArray(p.galerie)) v.galerie = p.galerie.filter(u => typeof u === 'string').slice(0, 1);
+      return v;
+    });
+  return json({ packs: liste });
 }
 
 // ---- Avis : un avis par membre et par pack (note de 1 à 5 + commentaire), modifiable et supprimable
@@ -589,6 +605,7 @@ export default {
       if (url.pathname === '/connexion' && request.method === 'GET') return await connexion(url, env);
       if (url.pathname === '/retour' && request.method === 'GET') return await retour(url, env);
       if (url.pathname === '/packs' && request.method === 'GET') return await packsDuJoueur(request, env);
+      if (url.pathname === '/vitrine' && request.method === 'GET') return await vitrine(env);
       if (url.pathname === '/admin/packs') return await admin(request, env);
       if (url.pathname === '/avis') return await avis(request, url, env);
       if (url.pathname === '/admin/avis') return await adminAvis(request, url, env);

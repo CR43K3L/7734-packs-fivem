@@ -1667,6 +1667,11 @@ function Set-DonneesPerso($d, $s) {
     Set-LiensServeur
 }
 
+function Test-PackCustom($Pack) {
+    # Pack perso du joueur ou pack custom (7734 Studio) : rangé dans « Vos packs », jamais dans « 7734 Packs »
+    return [bool]($Pack.perso -or $Pack.custom)
+}
+
 function Get-TousPacksPublics {
     if ($null -ne $Script:PacksTous) { return @($Script:PacksTous) }
     return @($Script:PacksPublics)
@@ -2000,7 +2005,7 @@ function Send-Commande {
             200 {
                 $C.TxtCmdAmbiance.Text = ''; $C.TxtCmdMessage.Text = ''
                 $nom = (Get-SessionDiscord).Nom
-                $null = Show-Alerte 'Demande envoyée' "Merci ! Je te contacte sur Discord ($nom) pour en parler. Vérifie que tu acceptes les messages privés des membres du serveur 7734."
+                $null = Show-Alerte 'Demande envoyée' "Merci ! Je te contacte sur Discord ($nom) pour en parler. Vérifie que tu acceptes les messages privés des membres du serveur 7734. Avec la mise à jour en cours, compte un délai plus long que d'habitude."
             }
             401 { Disconnect-Discord; Update-ListePacks; $null = Show-Alerte 'Reconnexion nécessaire' 'Ta session a expiré : reconnecte-toi avec Discord.' }
             429 { $null = Show-Alerte 'Demande déjà envoyée' 'Tu as envoyé une demande il y a moins de 30 minutes. Je te réponds dès que possible sur Discord.' }
@@ -2221,6 +2226,7 @@ $Script:LibellesImpactMod = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd
 # Routes Communauté du serveur (voir serveur/GUIDE.md, « Communauté : packs des joueurs »)
 $Script:RouteMesPacks = '/mes-packs'
 $Script:RouteCommunaute = '/communaute'
+$Script:ComposerBientot = $true   # « Créer votre pack » : écran « Arrive bientôt » tant que la composition n'est pas ouverte
 $Script:NomMaxCommu = 40
 
 function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
@@ -3830,15 +3836,14 @@ $Script:Xaml = @'
                 <StackPanel>
                   <TextBlock Text="Vos packs" Style="{StaticResource TitrePage}"/>
                 </StackPanel>
-                <Button x:Name="BtnComposerCommu" Grid.Column="1" Style="{StaticResource Pilule}" Content="Créer le mien" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                <Button x:Name="BtnComposerCommu" Grid.Column="1" Style="{StaticResource Pilule}" Content="Créer le mien" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"/>
               </Grid>
 
-              <StackPanel x:Name="ZonePacksPerso" Visibility="Collapsed">
-                <TextBlock Text="Tes packs perso" Style="{StaticResource Rubrique}"/>
+              <StackPanel x:Name="ZonePacksPerso" Margin="0,24,0,0">
                 <WrapPanel x:Name="ListePacksPerso"/>
-                <TextBlock Text="Packs des joueurs" Style="{StaticResource Rubrique}"/>
+                <TextBlock x:Name="TxtPacksCustom" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,0,0,0" Visibility="Collapsed"/>
               </StackPanel>
-              <StackPanel x:Name="ZonePacksJoueurs" Margin="0,24,0,0">
+              <StackPanel x:Name="ZonePacksJoueurs" Margin="0,24,0,0" Visibility="Collapsed">
                 <WrapPanel x:Name="ListePacksJoueurs"/>
                 <TextBlock x:Name="TxtPacksJoueurs" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,0,0,0"/>
               </StackPanel>
@@ -3848,6 +3853,12 @@ $Script:Xaml = @'
                 <Border CornerRadius="14" Style="{StaticResource Verre}" Padding="20,18,20,16">
                   <StackPanel>
                     <TextBlock Text="Un pack graphique fait pour toi : décris ce que tu veux, je te réponds sur Discord." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
+                    <Border CornerRadius="10" Background="#24FF9F0A" BorderBrush="#66FF9F0A" BorderThickness="1" Padding="14,10" Margin="0,14,0,0">
+                      <TextBlock FontSize="13" Foreground="#FFB340" TextWrapping="Wrap" LineHeight="19">
+                        <Run FontWeight="Bold" Text="Délais rallongés."/>
+                        <Run Text="La mise à jour 2.0 et ses nouvelles fonctionnalités prennent du temps à mettre en place : les demandes seront traitées avec beaucoup de retard. Merci de ta patience."/>
+                      </TextBlock>
+                    </Border>
                     <TextBlock Text="Nom du pack" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,16,0,6"/>
                     <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
                       <TextBox x:Name="TxtCmdAmbiance" MaxLength="80" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
@@ -3880,6 +3891,49 @@ $Script:Xaml = @'
                 </Border>
               </StackPanel>
             </StackPanel>
+          </ScrollViewer>
+          <!-- Page : « Créer votre pack » arrive bientôt (affichée à la place du composeur tant que $Script:ComposerBientot est vrai) -->
+          <ScrollViewer x:Name="PageBientot" VerticalScrollBarVisibility="Disabled" Visibility="Collapsed">
+            <Grid>
+              <Border x:Name="FondBientot" Opacity="0.5"/>
+              <Border>
+                <Border.Background>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#B3050710" Offset="0"/>
+                    <GradientStop Color="#80050710" Offset="0.45"/>
+                    <GradientStop Color="#F5050710" Offset="1"/>
+                  </LinearGradientBrush>
+                </Border.Background>
+              </Border>
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="960" Margin="30,80,30,60">
+                <TextBlock Text="CRÉER VOTRE PACK" FontSize="14" FontWeight="Bold" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
+                <TextBlock Text="ARRIVE BIENTÔT" FontFamily="Bahnschrift" FontSize="104" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                <TextBlock Text="Compose ton propre pack, mod par mod, directement dans l'appli." FontSize="17" Foreground="#D1D1D6" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <UniformGrid Columns="3" Margin="0,44,0,0">
+                  <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" Margin="6,0">
+                    <StackPanel>
+                      <TextBlock Text="01" FontFamily="Bahnschrift" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <TextBlock Text="Choisis tes mods" FontSize="15" FontWeight="SemiBold" Foreground="White" Margin="0,8,0,0"/>
+                      <TextBlock Text="Taille et impact sur les FPS en direct." FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" Margin="6,0">
+                    <StackPanel>
+                      <TextBlock Text="02" FontFamily="Bahnschrift" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <TextBlock Text="Partage-le" FontSize="15" FontWeight="SemiBold" Foreground="White" Margin="0,8,0,0"/>
+                      <TextBlock Text="Avec les joueurs du Discord 7734." FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" Margin="6,0">
+                    <StackPanel>
+                      <TextBlock Text="03" FontFamily="Bahnschrift" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                      <TextBlock Text="Likes et installations" FontSize="15" FontWeight="SemiBold" Foreground="White" Margin="0,8,0,0"/>
+                      <TextBlock Text="Les packs les plus aimés passent devant." FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                  </Border>
+                </UniformGrid>
+              </StackPanel>
+            </Grid>
           </ScrollViewer>
           <!-- Page : composer son pack (catalogue de mods, packs composés enregistrés sur ce PC) -->
           <ScrollViewer x:Name="PageComposer" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
@@ -4302,7 +4356,8 @@ function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false,
 
 function Show-Page([string]$Nom) {
     $C = $Script:C
-    foreach ($p in 'PageAccueil', 'PageCatalogue', 'PageComposer', 'PagePack', 'PageImport', 'PageParametres', 'PageCommu') {
+    if ($Nom -eq 'PageComposer' -and $Script:ComposerBientot) { $Nom = 'PageBientot' }
+    foreach ($p in 'PageAccueil', 'PageCatalogue', 'PageComposer', 'PageBientot', 'PagePack', 'PageImport', 'PageParametres', 'PageCommu') {
         $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
     }
     $C[$Nom].ScrollToTop()
@@ -4315,6 +4370,7 @@ function Show-Page([string]$Nom) {
         'PageParametres'  { Update-PageParametres }
         'PageCommu'       { Update-PageCommu }
         'PageComposer'    { Update-PageComposer }
+        'PageBientot'     { Update-PageBientot }
     }
 }
 
@@ -4455,7 +4511,7 @@ function Show-Pack([int]$Index) {
     $p = $Script:Packs[$Index]
     $n = Split-NomPack ([string]$p.nom)
     $C.TxtNomPack.Text = $n.Nom
-    $C.TxtKickerPack.Text = if ($p.perso) { 'PACK PERSO  ·  RIEN QUE POUR TOI' } else { 'PACK GRAPHIQUE FIVEM' }
+    $C.TxtKickerPack.Text = if ($p.perso) { 'PACK PERSO  ·  RIEN QUE POUR TOI' } elseif ($p.custom) { 'PACK CUSTOM' } else { 'PACK GRAPHIQUE FIVEM' }
     $C.TxtEtiquette.Text = $n.Etiquette
     $C.BadgeEtiquette.Visibility = if ($n.Etiquette) { 'Visible' } else { 'Collapsed' }
     $C.TxtDesc.Text = [string]$p.description
@@ -5226,7 +5282,7 @@ function Get-PackALaUne {
     $nom = [string]$Script:Config.a_la_une.pack
     # Pack « à la une à sa sortie » (7734 Studio) : il prend la place dès qu'il sort,
     # sauf si un autre pack a été choisi à la main après sa sortie
-    $auto = @($Script:Packs | Where-Object { -not $_.perso -and $_.une_a_sortie -and (Get-DateSortieIso $_) } |
+    $auto = @($Script:Packs | Where-Object { -not (Test-PackCustom $_) -and $_.une_a_sortie -and (Get-DateSortieIso $_) } |
               Sort-Object @{ Expression = { (Get-DateSortieIso $_).UtcDateTime } } -Descending) | Select-Object -First 1
     if ($auto) {
         $manuel = $null
@@ -5234,7 +5290,8 @@ function Get-PackALaUne {
         if ($Script:Config.a_la_une.date -and [DateTimeOffset]::TryParse([string]$Script:Config.a_la_une.date, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$dm)) { $manuel = $dm }
         if (-not $manuel -or (Get-DateSortieIso $auto) -gt $manuel) { return $auto }
     }
-    $p = $Script:Packs | Where-Object { $_.nom -eq $nom } | Select-Object -First 1
+    $p = $Script:Packs | Where-Object { $_.nom -eq $nom -and -not (Test-PackCustom $_) } | Select-Object -First 1
+    if (-not $p) { $p = $Script:Packs | Where-Object { -not (Test-PackCustom $_) } | Select-Object -First 1 }
     if (-not $p -and $Script:Packs.Count -gt 0) { $p = $Script:Packs[0] }
     return $p
 }
@@ -5384,7 +5441,7 @@ function Update-Carrousel($Couches = $null) {
     $C.CarScene.Children.Clear()
     $Script:CartesCarrousel = New-Object Collections.Generic.List[object]
     # Seulement mes packs : les packs perso du joueur sont dans « Vos packs »
-    $Script:PacksCarrousel = @(for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if (-not $Script:Packs[$i].perso) { $i } })
+    $Script:PacksCarrousel = @(for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if (-not (Test-PackCustom $Script:Packs[$i])) { $i } })
     for ($k = 0; $k -lt $Script:PacksCarrousel.Count; $k++) {
         $carte = New-CarteCarrousel $Script:Packs[$Script:PacksCarrousel[$k]] $k $Couches
         $Script:CartesCarrousel.Add($carte)
@@ -5740,52 +5797,96 @@ function Show-ResultatsSondage($Sondage, [string]$MonVote) {
 function Update-PageCommu {
     Update-PacksPersoCommu
     Update-ZoneCommande
-    Start-ChargementPacksJoueurs
+    Start-ChargementVitrine
+}
+
+function Update-PageBientot {
+    # Fond : image du pack à la une
+    $p = Get-PackALaUne
+    $Script:C.FondBientot.Background = if ($p) { New-ImageBrush (Get-ImageScene $p) 1600 } else { $null }
+}
+
+function Start-ChargementVitrine {
+    # Vitrine des packs customs de tout le monde (route publique /vitrine : image et nom, jamais le lien), en arrière-plan
+    if (-not $Script:Config.serveur -or $Script:TacheVitrine) { return }
+    $wc = New-Object Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = '7734-PacksGFX'
+    $Script:TacheVitrine = $wc.DownloadStringTaskAsync(([string]$Script:Config.serveur).TrimEnd('/') + '/vitrine')
+    if (-not $Script:MinuteurVitrine) {
+        $Script:MinuteurVitrine = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurVitrine.Interval = [TimeSpan]::FromMilliseconds(150)
+        $Script:MinuteurVitrine.Add_Tick({
+            $t = $Script:TacheVitrine
+            if (-not $t -or -not $t.IsCompleted) { return }
+            $Script:TacheVitrine = $null
+            $Script:MinuteurVitrine.Stop()
+            $liste = @()
+            if ($t.Status -eq 'RanToCompletion') { try { $liste = @(($t.Result | ConvertFrom-Json).packs | Where-Object { $_ -and $_.nom }) } catch { } }
+            $Script:Vitrine = $liste
+            if ($Script:C.PageCommu.Visibility -eq 'Visible') { Update-PacksPersoCommu }
+        })
+    }
+    $Script:MinuteurVitrine.Start()
+}
+
+function New-CartePackCustom($Pack, [string]$Kicker, $Index = $null) {
+    # Carte d'un pack custom dans « Vos packs ». Sans index : simple vitrine (pack fait pour un autre joueur)
+    $carte = New-Object Windows.Controls.Border
+    $carte.Width = 392; $carte.Height = 220
+    $carte.CornerRadius = New-Object Windows.CornerRadius(16)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 12, 12)
+    $carte.BorderThickness = New-Object Windows.Thickness(1); $carte.BorderBrush = New-PinceauFige '#1FFFFFFF'
+    $img = New-ImageBrush (Get-ImageScene $Pack) 800
+    $carte.Background = if ($img) { $img } else { New-PinceauFige '#161B2A' }
+    $g = New-Object Windows.Controls.Grid
+    $voile = New-Object Windows.Shapes.Rectangle
+    $deg = New-Object Windows.Media.LinearGradientBrush
+    $deg.StartPoint = New-Object Windows.Point(0, 0); $deg.EndPoint = New-Object Windows.Point(0, 1)
+    $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0, 5, 7, 13), 0.3)))
+    $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(235, 5, 7, 13), 1)))
+    $voile.Fill = $deg; $voile.RadiusX = 15; $voile.RadiusY = 15
+    $null = $g.Children.Add($voile)
+    $sp = New-Object Windows.Controls.StackPanel
+    $sp.VerticalAlignment = 'Bottom'; $sp.Margin = New-Object Windows.Thickness(18, 0, 18, 16)
+    $null = $sp.Children.Add((New-Texte $Kicker 11 'Bold' '#8EB4FF'))
+    $nom = New-Texte ((Split-NomPack ([string]$Pack.nom)).Nom) 24 'Bold' '#FFFFFF'
+    $nom.FontFamily = New-Object Windows.Media.FontFamily('Bahnschrift'); $nom.TextTrimming = 'CharacterEllipsis'
+    $null = $sp.Children.Add($nom)
+    $meta = @(@($(if ($Pack.version) { "Version $($Pack.version)" }), [string]$Pack.taille) | Where-Object { $_ }) -join '  ·  '
+    if ($meta) { $null = $sp.Children.Add((New-Texte $meta 12 'Normal' '#C7C7CC')) }
+    $null = $g.Children.Add($sp)
+    $carte.Child = $g
+    if ($null -ne $Index) {
+        $carte.Cursor = 'Hand'; $carte.Tag = $Index
+        $carte.Add_MouseLeftButtonUp({ param($s, $e) $Script:C.ListePacks.SelectedIndex = [int]$s.Tag })
+    }
+    return $carte
 }
 
 function Update-PacksPersoCommu {
-    # Packs perso attribués au compte Discord connecté : en haut de « Vos packs »
+    # « Vos packs » : les packs customs. D'abord ceux que le joueur peut installer (ses packs perso et les packs
+    # custom du catalogue), puis la vitrine des packs faits pour les autres joueurs (image seulement)
     $C = $Script:C
     $C.ListePacksPerso.Children.Clear()
     $couches = @(Get-Couches $Script:CheminFiveM)
-    $nb = 0
+    $vus = @{}
     for ($i = 0; $i -lt $Script:Packs.Count; $i++) {
         $p = $Script:Packs[$i]
-        if (-not $p.perso) { continue }
-        $nb++
-        $carte = New-Object Windows.Controls.Border
-        $carte.Width = 392; $carte.Height = 220
-        $carte.CornerRadius = New-Object Windows.CornerRadius(16)
-        $carte.Margin = New-Object Windows.Thickness(0, 0, 12, 12)
-        $carte.Cursor = 'Hand'; $carte.Tag = $i
-        $carte.BorderThickness = New-Object Windows.Thickness(1); $carte.BorderBrush = New-PinceauFige '#1FFFFFFF'
-        $img = New-ImageBrush (Get-ImageScene $p) 800
-        $carte.Background = if ($img) { $img } else { New-PinceauFige '#161B2A' }
-        $g = New-Object Windows.Controls.Grid
-        $voile = New-Object Windows.Shapes.Rectangle
-        $deg = New-Object Windows.Media.LinearGradientBrush
-        $deg.StartPoint = New-Object Windows.Point(0, 0); $deg.EndPoint = New-Object Windows.Point(0, 1)
-        $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(0, 5, 7, 13), 0.3)))
-        $deg.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb(235, 5, 7, 13), 1)))
-        $voile.Fill = $deg; $voile.RadiusX = 15; $voile.RadiusY = 15
-        $null = $g.Children.Add($voile)
-        $sp = New-Object Windows.Controls.StackPanel
-        $sp.VerticalAlignment = 'Bottom'; $sp.Margin = New-Object Windows.Thickness(18, 0, 18, 16)
-        $etat = switch (Get-EtatPack $p $couches) { 'ajour' { 'Installé  ✓' } 'maj' { 'Mise à jour disponible' } default { 'Rien que pour toi' } }
-        $k = New-Texte "PACK PERSO  ·  $etat" 11 'Bold' '#8EB4FF'
-        $null = $sp.Children.Add($k)
-        $nom = New-Texte ((Split-NomPack ([string]$p.nom)).Nom) 24 'Bold' '#FFFFFF'
-        $nom.FontFamily = New-Object Windows.Media.FontFamily('Bahnschrift'); $nom.TextTrimming = 'CharacterEllipsis'
-        $null = $sp.Children.Add($nom)
-        $meta = @(@($(if ($p.version) { "Version $($p.version)" }), [string]$p.taille) | Where-Object { $_ }) -join '  ·  '
-        if ($meta) { $null = $sp.Children.Add((New-Texte $meta 12 'Normal' '#C7C7CC')) }
-        $null = $g.Children.Add($sp)
-        $carte.Child = $g
-        $carte.Add_MouseLeftButtonUp({ param($s, $e) $Script:C.ListePacks.SelectedIndex = [int]$s.Tag })
-        $null = $C.ListePacksPerso.Children.Add($carte)
+        if (-not (Test-PackCustom $p)) { continue }
+        $vus[[string]$p.nom] = $true
+        $etat = switch (Get-EtatPack $p $couches) { 'ajour' { 'Installé  ✓' } 'maj' { 'Mise à jour disponible' } default { if ($p.perso) { 'Rien que pour toi' } else { 'Disponible' } } }
+        $type = if ($p.perso) { 'PACK PERSO' } else { 'PACK CUSTOM' }
+        $null = $C.ListePacksPerso.Children.Add((New-CartePackCustom $p "$type  ·  $etat" $i))
     }
-    $C.ZonePacksPerso.Visibility = if ($nb -gt 0) { 'Visible' } else { 'Collapsed' }
-    $C.ZonePacksJoueurs.Margin = if ($nb -gt 0) { New-Object Windows.Thickness(0) } else { New-Object Windows.Thickness(0, 24, 0, 0) }
+    foreach ($v in @($Script:Vitrine)) {
+        if (-not $v -or -not $v.nom -or $vus.ContainsKey([string]$v.nom)) { continue }
+        $vus[[string]$v.nom] = $true
+        $null = $C.ListePacksPerso.Children.Add((New-CartePackCustom $v 'PACK CUSTOM  ·  FAIT POUR UN JOUEUR'))
+    }
+    $vide = $C.ListePacksPerso.Children.Count -eq 0
+    $C.TxtPacksCustom.Visibility = if ($vide) { 'Visible' } else { 'Collapsed' }
+    $C.TxtPacksCustom.Text = if ($null -eq $Script:Vitrine -and $Script:Config.serveur) { 'Chargement des packs customs…' } else { 'Aucun pack custom pour le moment.' }
 }
 
 function Update-ActusSondage {
@@ -6553,9 +6654,9 @@ $Script:EtapesTuto = @(
     @{ Cible = 'propre'; Titre = 'Installation propre'
        Texte = 'Laissez-la activée : vos anciens mods, ReShade et ENB sont mis de côté (jamais supprimés) pour éviter les mélanges entre packs.' },
     @{ Cible = 'outil:PageComposer'; Titre = 'Créez votre pack'
-       Texte = 'Cochez les mods qui vous plaisent : la taille et l''impact sur vos FPS se calculent en direct. Vous pouvez ensuite le partager.' },
+       Texte = 'Bientôt : composez votre propre pack, mod par mod, et partagez-le avec les joueurs du Discord.' },
     @{ Cible = 'outil:PageCommu'; Titre = 'Vos packs'
-       Texte = 'Les packs créés et partagés par les joueurs du Discord 7734 : installez-les et likez vos préférés.' },
+       Texte = 'Les packs customs : les vôtres et ceux faits pour les autres joueurs. Vous pouvez aussi y commander le vôtre.' },
     @{ Cible = 'outil:PageImport'; Titre = 'QuantV update'
        Texte = 'Nouvelle version de QuantV ? Glissez le .zip ici : l''application suit la procédure officielle (Part1, Part2, options) et met l''ancien ReShade de côté.' },
     @{ Cible = 'outil:PageParametres'; Titre = 'Un souci ? Paramètres'
@@ -6864,7 +6965,7 @@ function Start-Interface {
             'PageComposer', 'ZonePartirPack', 'ListePacksBase', 'TxtPacksBase', 'ListeModsCatalogue', 'TxtCatalogueVide', 'TxtNomRecette',
             'TxtNbMods', 'TxtTailleRecette', 'TxtNiveauFps', 'BarreFps', 'TxtFpsRecette', 'AlerteConflit', 'TxtConflit', 'ListeModsChoisis',
             'TxtAucunMod', 'BtnViderRecette', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes',
-            'ZonePacksPerso', 'ListePacksPerso', 'ZonePacksJoueurs', 'BtnComposerCommu', 'ListePacksJoueurs', 'TxtPacksJoueurs'
+            'ZonePacksPerso', 'ListePacksPerso', 'TxtPacksCustom', 'PageBientot', 'FondBientot', 'ZonePacksJoueurs', 'BtnComposerCommu', 'ListePacksJoueurs', 'TxtPacksJoueurs'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
     $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
@@ -7030,7 +7131,7 @@ function Start-Interface {
         if ($i -lt 0) { return }
         # Page d'un pack : l'onglet « Packs » reste allumé dans la barre (sans changer de page)
         $Script:NavSilencieux = $true
-        $onglet = if ($Script:Packs[$i].perso) { 'PageCommu' } else { 'PageCatalogue' }
+        $onglet = if (Test-PackCustom $Script:Packs[$i]) { 'PageCommu' } else { 'PageCatalogue' }
         $Script:C.ListeOutils.SelectedIndex = [array]::IndexOf(@($Script:Outils | ForEach-Object { $_.Page }), $onglet)
         $Script:NavSilencieux = $false
         $Script:C.ListeAccueil.SelectedIndex = -1

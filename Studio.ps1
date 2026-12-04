@@ -920,6 +920,13 @@ $Script:Xaml = @'
                     </StackPanel>
                     <CheckBox x:Name="ChkPerso" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                   </Grid>
+                  <Grid x:Name="ZoneCustom" Margin="0,12,0,0">
+                    <StackPanel>
+                      <TextBlock Text="Pack custom" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
+                      <TextBlock Text="Rangé dans « Vos packs » de l'appli au lieu de « 7734 Packs ». Gratuit pour les membres du serveur Discord." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,60,0"/>
+                    </StackPanel>
+                    <CheckBox x:Name="ChkCustom" Style="{StaticResource Interrupteur}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                  </Grid>
                   <StackPanel x:Name="ZoneProprietaires" Visibility="Collapsed" Margin="0,12,0,0">
                     <TextBlock Text="Identifiants Discord autorisés" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
                     <TextBox x:Name="TxtProprietaires" Style="{StaticResource Champ}"/>
@@ -1467,6 +1474,8 @@ function Show-PackForm {
     $C.ChkGta.IsChecked = [bool]$p.dossier_gta
     $C.ChkPerso.IsChecked = [bool]$p.perso
     $C.ZoneProprietaires.Visibility = if ($p.perso) { 'Visible' } else { 'Collapsed' }
+    $C.ChkCustom.IsChecked = [bool]$p.custom
+    $C.ZoneCustom.Visibility = if ($p.perso) { 'Collapsed' } else { 'Visible' }
     $C.TxtProprietaires.Text = (@($p.proprietaires | Where-Object { $_ }) -join ', ')
     $C.TxtVerif.Text = 'Collez le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule.'
     Set-Image $C.ImgCouv ([string]$p.image)
@@ -2212,7 +2221,7 @@ function Start-Studio {
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
             'ImgTeaser', 'BtnTeaser', 'BtnTeaserX',
             'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage',
-            'SegSortie', 'ZoneDateSortie', 'TxtDateSortie', 'TxtDateSortieInfo', 'ZoneUneSortie', 'ChkUneSortie',
+            'SegSortie', 'ZoneDateSortie', 'TxtDateSortie', 'TxtDateSortieInfo', 'ZoneUneSortie', 'ChkUneSortie', 'ZoneCustom', 'ChkCustom',
             'SegSortieActu', 'TxtDateSortieActu', 'TxtDateSortieActuInfo', 'TxtUneProgramme'
     foreach ($n in $noms) { $Script:S[$n] = $win.FindName($n) }
     $C = $Script:S
@@ -2289,8 +2298,10 @@ function Start-Studio {
             Set-ChampPack 'perso' $false
         }
         $C.ZoneProprietaires.Visibility = if ($C.ChkPerso.IsChecked) { 'Visible' } else { 'Collapsed' }
+        $C.ZoneCustom.Visibility = if ($C.ChkPerso.IsChecked) { 'Collapsed' } else { 'Visible' }
         $C.LstPacks.Items.Refresh()
     })
+    $C.ChkCustom.Add_Click({ Set-ChampPack 'custom' ([bool]$Script:S.ChkCustom.IsChecked) })
     $C.TxtProprietaires.Add_TextChanged({
         # Identifiants Discord : uniquement des chiffres (17 à 20 en général), séparés par des virgules ou des espaces
         $ids = @([regex]::Matches($Script:S.TxtProprietaires.Text, '\d{5,25}') | ForEach-Object { $_.Value } | Select-Object -Unique)
