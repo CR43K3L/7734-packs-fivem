@@ -2217,8 +2217,38 @@ $Script:FichierRecettes = Join-Path $Script:DossierParam 'packs-composes.json'
 # Perte de FPS estimée par mod selon son impact, en % (cumulée : 2 mods « moyen » = 1 - 0,95 x 0,95)
 $Script:PerteImpact = @{ leger = 2.0; moyen = 5.0; lourd = 10.0 }
 $Script:LibellesImpactMod = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd' }
-# Route Communauté du serveur pour publier un pack composé (voir serveur/GUIDE.md)
-$Script:RoutePublierRecette = '/communaute/packs'
+# Routes Communauté du serveur (voir serveur/GUIDE.md, « Communauté : packs des joueurs »)
+$Script:RouteMesPacks = '/mes-packs'
+$Script:RouteCommunaute = '/communaute'
+$Script:NomMaxCommu = 40
+
+function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
+    # Requête authentifiée vers le serveur ; renvoie @{ Statut; Donnees }. Garde le jeton renouvelé par le serveur
+    $s = Get-SessionDiscord
+    $req = [Net.HttpWebRequest]::Create(([string]$Script:Config.serveur).TrimEnd('/') + $Chemin)
+    $req.Method = $Methode
+    $req.UserAgent = '7734-PacksGFX'
+    $req.Timeout = 8000
+    if ($s) { $req.Headers['Authorization'] = 'Bearer ' + $s.Jeton }
+    if ($null -ne $Corps) {
+        $octets = [Text.Encoding]::UTF8.GetBytes(($Corps | ConvertTo-Json -Compress -Depth 5))
+        $req.ContentType = 'application/json; charset=utf-8'
+        $req.ContentLength = $octets.Length
+        $flux = $req.GetRequestStream(); $flux.Write($octets, 0, $octets.Length); $flux.Close()
+    } elseif ($Methode -in 'POST', 'PUT', 'DELETE') {
+        $req.ContentLength = 0
+    }
+    try { $rep = $req.GetResponse() } catch [Net.WebException] {
+        $rep = $_.Exception.Response
+        if (-not $rep) { throw }
+    }
+    try {
+        $texte = (New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd()
+        $d = $null; try { $d = $texte | ConvertFrom-Json } catch { }
+        if ($d -and $d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
+        return @{ Statut = [int]$rep.StatusCode; Donnees = $d }
+    } finally { $rep.Close() }
+}
 
 function Get-CatalogueMods {
     if (-not $Script:Config) { return @() }
@@ -2357,6 +2387,8 @@ function New-Recette([string]$Nom, [string[]]$Elements, [string]$Base = '') {
         creee    = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
         modifiee = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
         publiee  = $false
+        serveur_id = ''   # id du pack sur le serveur (jp-…), une fois envoyé dans la Communauté
+        source   = ''     # id du pack de la Communauté dont il vient (pack d'un autre joueur)
     }
 }
 
@@ -2378,6 +2410,8 @@ function ConvertTo-Recette($Objet) {
         creee    = [string]$Objet.creee
         modifiee = [string]$Objet.modifiee
         publiee  = [bool]$Objet.publiee
+        serveur_id = [string]$Objet.serveur_id
+        source   = [string]$Objet.source
     }
 }
 
@@ -2423,29 +2457,122 @@ function Remove-Recette([string]$Id) {
     return $true
 }
 
-# ---- Publication (Communauté). Pas encore proposée dans l'interface : les packs composés restent privés.
+# ---- Communauté : publier ses packs composés, voir ceux des autres, liker, compter les installations
 
-function Get-CorpsPublication($Recette) {
-    # Seulement ce qui est utile aux autres joueurs : pas de chemin du PC, pas de lien Drive
+function Get-MessageErreurCommu($Reponse) {
+    # Message clair pour une réponse refusée par le serveur (@{ Statut; Donnees })
+    $code = if ($Reponse -and $Reponse.Donnees) { [string]$Reponse.Donnees.erreur } else { '' }
+    switch ($code) {
+        'SESSION_INVALIDE'    { return 'Ta session Discord a expiré : reconnecte-toi.' }
+        'RESERVE_AUX_MEMBRES' { return 'La Communauté est réservée aux membres du serveur Discord 7734.' }
+        'PACK_MODERE'         { return 'Ce pack a été retiré de la Communauté par l''admin : il reste privé.' }
+        'TROP_DE_PACKS'       { return "Tu as déjà $(if ($Reponse.Donnees.max) { $Reponse.Donnees.max } else { 10 }) packs sur le serveur, le maximum. Supprimes-en un pour en publier un autre." }
+        'TROP_DE_REQUETES'    { return 'Trop d''actions en peu de temps : réessaie dans quelques minutes.' }
+        'NOM_INVALIDE'        { return "Pour la Communauté, le nom doit faire $($Script:NomMaxCommu) caractères au plus." }
+        'ELEMENTS_INVALIDES'  { return 'Le serveur refuse la liste de mods de ce pack.' }
+        'PACK_INCONNU'        { return 'Ce pack n''existe plus dans la Communauté.' }
+    }
+    return 'Le serveur a refusé la demande. Réessaie dans un moment.'
+}
+
+function Test-ReponseOk($Reponse) { return $Reponse -and $Reponse.Statut -ge 200 -and $Reponse.Statut -lt 300 }
+
+function Assert-Communaute {
+    if (-not $Script:Config -or -not $Script:Config.serveur) { throw 'Le serveur 7734 n''est pas configuré.' }
+    if (-not (Get-SessionDiscord)) { throw 'Connecte-toi avec Discord pour utiliser la Communauté.' }
+}
+
+function Get-CorpsPublication($Recette, [bool]$Public = $true) {
+    # Seulement ce qui est utile aux autres joueurs : pas de chemin du PC, pas de lien Drive. L'auteur vient de la session.
     return [ordered]@{
-        nom      = [string]$Recette.nom
-        elements = @($Recette.elements | ForEach-Object { [string]$_ })
-        base     = [string]$Recette.base
+        nom      = ([string]$Recette.nom).Trim()
+        elements = @($Recette.elements | Where-Object { Get-ModCatalogue $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+        public   = $Public
     }
 }
 
-function Publish-Recette($Recette) {
-    # Appellera la route Communauté du serveur (documentée dans serveur/GUIDE.md). Renvoie @{ Statut; Donnees }
-    if (-not $Script:Config.serveur) { throw 'Le serveur 7734 n''est pas configuré.' }
+function Publish-Recette($Recette, [bool]$Public = $true) {
+    # Publie (ou retire avec -Public $false) un pack composé dans la Communauté. Renvoie le pack enregistré sur ce PC.
+    if (-not $Script:Config -or -not $Script:Config.serveur) { throw 'Le serveur 7734 n''est pas configuré.' }
     if (-not (Get-SessionDiscord)) { throw 'Connecte-toi avec Discord pour publier ton pack.' }
-    $c = @((Get-ConflitsSelection $Recette.elements))
-    if ($c.Count -gt 0) { throw 'Ton pack contient des mods incompatibles : corrige-le avant de le publier.' }
-    $r = Invoke-ServeurRequete 'POST' $Script:RoutePublierRecette (Get-CorpsPublication $Recette)
-    if ($r.Statut -ge 200 -and $r.Statut -lt 300) {
-        $Recette.publiee = $true
-        $null = Save-Recette $Recette
+    $r = ConvertTo-Recette $Recette
+    if (-not $Public -and -not $r.serveur_id) { $r.publiee = $false; return (Save-Recette $r) }
+    if ($r.source) { throw 'Ce pack vient de la Communauté : seul son auteur peut le publier.' }
+    $corps = Get-CorpsPublication $r $Public
+    if (-not $corps.nom) { throw 'Donne un nom à ton pack.' }
+    if ($corps.nom.Length -gt $Script:NomMaxCommu) { throw "Pour la Communauté, le nom doit faire $($Script:NomMaxCommu) caractères au plus. Renomme ton pack." }
+    if (@($corps.elements).Count -eq 0) { throw 'Ce pack ne contient aucun mod du catalogue.' }
+    if (@(Get-ConflitsSelection $corps.elements).Count -gt 0) { throw 'Ton pack contient des mods incompatibles : corrige-le avant de le publier.' }
+    $rep = $null
+    if ($r.serveur_id) {
+        $rep = Invoke-ServeurRequete 'PUT' ($Script:RouteMesPacks + '?id=' + [Uri]::EscapeDataString($r.serveur_id)) $corps
+        if ($rep.Statut -eq 404) { $rep = $null; $r.serveur_id = '' }   # supprimé du serveur entre-temps : on le recrée
     }
-    return $r
+    if (-not $rep) {
+        if (-not $Public) { $r.publiee = $false; return (Save-Recette $r) }
+        $rep = Invoke-ServeurRequete 'POST' $Script:RouteMesPacks $corps
+    }
+    if (-not (Test-ReponseOk $rep) -or -not $rep.Donnees.pack) { throw (Get-MessageErreurCommu $rep) }
+    $r.serveur_id = [string]$rep.Donnees.pack.id
+    $r.publiee = [bool]$rep.Donnees.pack.public
+    return (Save-Recette $r)
+}
+
+function Remove-RecetteServeur($Recette) {
+    # Supprime la copie du serveur (si le pack y a été envoyé). $true si plus rien n'y reste
+    if (-not $Recette.serveur_id) { return $true }
+    if (-not $Script:Config.serveur -or -not (Get-SessionDiscord)) { return $false }
+    try {
+        $rep = Invoke-ServeurRequete 'DELETE' ($Script:RouteMesPacks + '?id=' + [Uri]::EscapeDataString([string]$Recette.serveur_id))
+        return ((Test-ReponseOk $rep) -or $rep.Statut -eq 404)
+    } catch { return $false }
+}
+
+function Get-PacksCommunaute {
+    Assert-Communaute
+    $rep = Invoke-ServeurRequete 'GET' $Script:RouteCommunaute
+    if (-not (Test-ReponseOk $rep)) { throw (Get-MessageErreurCommu $rep) }
+    return @($rep.Donnees.packs | Where-Object { $_ -and $_.id })
+}
+
+function Set-LikeCommu([string]$Id, [bool]$Aime) {
+    # Renvoie { id, likes, installations, aime, installe }
+    Assert-Communaute
+    $rep = Invoke-ServeurRequete $(if ($Aime) { 'POST' } else { 'DELETE' }) ($Script:RouteCommunaute + '/like?id=' + [Uri]::EscapeDataString($Id))
+    if (-not (Test-ReponseOk $rep)) { throw (Get-MessageErreurCommu $rep) }
+    return $rep.Donnees
+}
+
+function Send-InstallationCommu([string]$Id) {
+    # Compteur d'installations : une fois par membre et par pack côté serveur. Sans conséquence si ça échoue
+    if (-not $Id -or -not $Script:Config.serveur -or -not (Get-SessionDiscord)) { return $null }
+    try {
+        $rep = Invoke-ServeurRequete 'POST' ($Script:RouteCommunaute + '/installation?id=' + [Uri]::EscapeDataString($Id))
+        if (Test-ReponseOk $rep) { return $rep.Donnees }
+    } catch { }
+    return $null
+}
+
+function Get-RecetteDepuisSource([string]$Source) {
+    if (-not $Source) { return $null }
+    return @(Get-MesRecettes | Where-Object { $_.source -eq $Source }) | Select-Object -First 1
+}
+
+function Save-RecetteDepuisCommu($Pack) {
+    # Copie locale d'un pack de la Communauté pour l'installer (mise à jour si elle existe déjà)
+    $el = @($Pack.elements | Where-Object { Get-ModCatalogue $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+    if ($el.Count -eq 0) { throw "« $($Pack.nom) » ne contient aucun mod de ton catalogue. Mets l'appli à jour." }
+    $r = Get-RecetteDepuisSource ([string]$Pack.id)
+    if (-not $r) { $r = New-Recette ([string]$Pack.nom) $el; $r.source = [string]$Pack.id }
+    $r.nom = [string]$Pack.nom; $r.elements = $el
+    return (Save-Recette $r)
+}
+
+function Get-PackCommuMien($Pack) {
+    # Pack de la Communauté publié depuis ce PC, ou par le compte Discord connecté
+    $s = Get-SessionDiscord
+    if ($s -and $s.Id -and $Pack.auteur -and [string]$Pack.auteur.id -eq $s.Id) { return $true }
+    return [bool](@(Get-MesRecettes | Where-Object { $_.serveur_id -and $_.serveur_id -eq [string]$Pack.id }).Count)
 }
 
 # ---- Installation d'un pack composé : chaque mod est téléchargé (avec reprise), puis tout est installé
@@ -3637,6 +3764,16 @@ $Script:Xaml = @'
                 </Border>
               </StackPanel>
 
+              <!-- Packs composés et publiés par les joueurs (serveur, routes /communaute) -->
+              <StackPanel x:Name="ZonePacksJoueurs" Visibility="Collapsed">
+                <DockPanel>
+                  <Button x:Name="BtnComposerCommu" DockPanel.Dock="Right" Style="{StaticResource Lien}" Content="Composer le mien" VerticalAlignment="Bottom" Margin="0,0,-6,8"/>
+                  <TextBlock Text="Packs des joueurs" Style="{StaticResource Rubrique}"/>
+                </DockPanel>
+                <WrapPanel x:Name="ListePacksJoueurs"/>
+                <TextBlock x:Name="TxtPacksJoueurs" FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,0,0,0"/>
+              </StackPanel>
+
               <TextBlock Text="Actualités" Style="{StaticResource Rubrique}"/>
               <StackPanel x:Name="ListeActus"/>
               <TextBlock x:Name="TxtAucuneActu" Text="Aucune actualité pour le moment." FontSize="13" Foreground="{StaticResource Texte2}" Margin="6,0,0,0"/>
@@ -3719,7 +3856,7 @@ $Script:Xaml = @'
                   <Border CornerRadius="12" Style="{StaticResource Verre}">
                     <StackPanel x:Name="ListeRecettes"/>
                   </Border>
-                  <TextBlock Text="Enregistrés sur ce PC : toi seul les vois pour l'instant." FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,8,0,0"/>
+                  <TextBlock Text="Enregistrés sur ce PC. « Publier » les partage avec les membres dans Communauté." FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,8,0,0"/>
                 </StackPanel>
               </Grid>
             </StackPanel>
@@ -4281,32 +4418,6 @@ function Show-Pack([int]$Index) {
 }
 
 # ---- Avis des membres (stockés sur le serveur 7734)
-
-function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
-    # Requête authentifiée vers le serveur ; renvoie @{ Statut; Donnees }. Garde le jeton renouvelé par le serveur
-    $s = Get-SessionDiscord
-    $req = [Net.HttpWebRequest]::Create(([string]$Script:Config.serveur).TrimEnd('/') + $Chemin)
-    $req.Method = $Methode
-    $req.UserAgent = '7734-PacksGFX'
-    $req.Timeout = 8000
-    if ($s) { $req.Headers['Authorization'] = 'Bearer ' + $s.Jeton }
-    if ($null -ne $Corps) {
-        $octets = [Text.Encoding]::UTF8.GetBytes(($Corps | ConvertTo-Json -Compress))
-        $req.ContentType = 'application/json; charset=utf-8'
-        $req.ContentLength = $octets.Length
-        $flux = $req.GetRequestStream(); $flux.Write($octets, 0, $octets.Length); $flux.Close()
-    }
-    try { $rep = $req.GetResponse() } catch [Net.WebException] {
-        $rep = $_.Exception.Response
-        if (-not $rep) { throw }
-    }
-    try {
-        $texte = (New-Object IO.StreamReader($rep.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd()
-        $d = $null; try { $d = $texte | ConvertFrom-Json } catch { }
-        if ($d -and $d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
-        return @{ Statut = [int]$rep.StatusCode; Donnees = $d }
-    } finally { $rep.Close() }
-}
 
 function Format-Etoiles([double]$Note) {
     $plein = [int][Math]::Round($Note)
@@ -5491,6 +5602,198 @@ function Update-PageCommu {
     $C.TxtAucuneActu.Visibility = if ($actus.Count -eq 0) { 'Visible' } else { 'Collapsed' }
     if ($actus.Count -gt 0) { try { Set-Parametre 'actus_vues' ((@($actus | ForEach-Object { [string]$_.id }) + $vues | Select-Object -Unique) -join ',') } catch { } }
     Update-BadgeCommu
+    Start-ChargementPacksJoueurs
+}
+
+# ---- Communauté : packs des joueurs
+
+function Start-ChargementPacksJoueurs {
+    # Lecture en arrière-plan (comme les avis) : la page s'affiche tout de suite
+    $C = $Script:C
+    if (-not $Script:Config.serveur) { $C.ZonePacksJoueurs.Visibility = 'Collapsed'; return }
+    $C.ZonePacksJoueurs.Visibility = 'Visible'
+    $s = Get-SessionDiscord
+    if (-not $s) {
+        $C.ListePacksJoueurs.Children.Clear()
+        $C.TxtPacksJoueurs.Text = 'Connecte-toi avec Discord pour voir les packs des autres joueurs et publier les tiens.'
+        $C.TxtPacksJoueurs.Visibility = 'Visible'
+        return
+    }
+    if (-not $Script:PacksJoueurs) { $C.TxtPacksJoueurs.Text = 'Chargement des packs des joueurs…'; $C.TxtPacksJoueurs.Visibility = 'Visible' }
+    $wc = New-Object Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = '7734-PacksGFX'
+    $wc.Headers['Authorization'] = 'Bearer ' + $s.Jeton
+    $Script:TachePacksJoueurs = $wc.DownloadStringTaskAsync(([string]$Script:Config.serveur).TrimEnd('/') + $Script:RouteCommunaute)
+    if (-not $Script:MinuteurPacksJoueurs) {
+        $Script:MinuteurPacksJoueurs = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurPacksJoueurs.Interval = [TimeSpan]::FromMilliseconds(150)
+        $Script:MinuteurPacksJoueurs.Add_Tick({
+            $t = $Script:TachePacksJoueurs
+            if (-not $t -or -not $t.IsCompleted) { return }
+            $Script:TachePacksJoueurs = $null
+            $Script:MinuteurPacksJoueurs.Stop()
+            if ($t.Status -eq 'RanToCompletion') {
+                try {
+                    $d = $t.Result | ConvertFrom-Json
+                    if ($d.jeton) { Set-Parametre 'discord_jeton' ([string]$d.jeton) }
+                    $Script:PacksJoueurs = @($d.packs | Where-Object { $_ -and $_.id })
+                    Update-PacksJoueurs
+                } catch { $Script:C.TxtPacksJoueurs.Text = 'Packs des joueurs indisponibles pour le moment.' }
+                return
+            }
+            $statut = 0
+            try { $statut = [int]$t.Exception.InnerException.Response.StatusCode } catch { }
+            $Script:C.ListePacksJoueurs.Children.Clear()
+            $Script:C.TxtPacksJoueurs.Visibility = 'Visible'
+            $Script:C.TxtPacksJoueurs.Text = switch ($statut) {
+                401 { 'Ta session Discord a expiré : reconnecte-toi pour voir les packs des joueurs.' }
+                403 { 'Les packs des joueurs sont réservés aux membres du serveur Discord 7734.' }
+                default { 'Packs des joueurs indisponibles pour le moment.' }
+            }
+        })
+    }
+    $Script:MinuteurPacksJoueurs.Start()
+}
+
+function Update-PacksJoueurs {
+    $C = $Script:C
+    $C.ListePacksJoueurs.Children.Clear()
+    $liste = @($Script:PacksJoueurs)
+    foreach ($p in $liste) { $null = $C.ListePacksJoueurs.Children.Add((New-CartePackJoueur $p)) }
+    $C.TxtPacksJoueurs.Text = 'Aucun pack publié pour l''instant. Compose le tien et clique sur « Publier » : tu seras le premier.'
+    $C.TxtPacksJoueurs.Visibility = if ($liste.Count) { 'Collapsed' } else { 'Visible' }
+}
+
+function New-CartePackJoueur($Pack) {
+    $res = Get-ResumeSelection @($Pack.elements)
+    $mien = Get-PackCommuMien $Pack
+    $carte = New-Object Windows.Controls.Border
+    $carte.Style = $Script:Fenetre.FindResource('Verre')
+    $carte.CornerRadius = New-Object Windows.CornerRadius(16)
+    $carte.Padding = New-Object Windows.Thickness(18, 16, 18, 14)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 12, 12)
+    $carte.Width = 392
+    $sp = New-Object Windows.Controls.StackPanel
+
+    $titre = New-Texte ([string]$Pack.nom) 16 'Bold'
+    $titre.TextTrimming = 'CharacterEllipsis'
+    $null = $sp.Children.Add($titre)
+    $auteur = if ($Pack.auteur -and $Pack.auteur.pseudo) { [string]$Pack.auteur.pseudo } else { 'un joueur' }
+    $ligne = "par $auteur"
+    if ($mien) { $ligne += '  ·  Ton pack' }
+    $t = New-Texte $ligne 12 'Normal' '#98989F'
+    $t.Margin = New-Object Windows.Thickness(0, 2, 0, 0)
+    $null = $sp.Children.Add($t)
+    if ($Pack.description) {
+        $d = New-Texte ([string]$Pack.description) 12.5 'Normal' '#C7C7CC'
+        $d.TextWrapping = 'Wrap'; $d.MaxHeight = 38; $d.TextTrimming = 'WordEllipsis'
+        $d.Margin = New-Object Windows.Thickness(0, 8, 0, 0)
+        $null = $sp.Children.Add($d)
+    }
+    $meta = @("$($res.Mods.Count) mod$(if ($res.Mods.Count -gt 1) { 's' })")
+    if ($res.Taille) { $meta += $res.Taille }
+    if ($res.Niveau) { $meta += 'FPS : ' + $Script:LibellesImpactMod[$res.Niveau] }
+    $m = New-Texte ($meta -join '  ·  ') 12 'SemiBold' '#E5E5EA'
+    $m.Margin = New-Object Windows.Thickness(0, 10, 0, 0)
+    $null = $sp.Children.Add($m)
+    $noms = @($res.Mods | Select-Object -First 4 | ForEach-Object { [string]$_.nom })
+    if ($noms.Count) {
+        $reste = $res.Mods.Count - $noms.Count
+        $n = New-Texte (($noms -join ', ') + $(if ($reste -gt 0) { " et $reste autre$(if ($reste -gt 1) { 's' })" })) 12 'Normal' '#98989F'
+        $n.TextWrapping = 'Wrap'
+        $n.Margin = New-Object Windows.Thickness(0, 3, 0, 0)
+        $null = $sp.Children.Add($n)
+    }
+    if ($res.Manquants.Count) {
+        $x = New-Texte "$($res.Manquants.Count) mod(s) pas encore dans ton appli : mets-la à jour pour l'installer en entier." 12 'Normal' '#FFB340'
+        $x.TextWrapping = 'Wrap'; $x.Margin = New-Object Windows.Thickness(0, 4, 0, 0)
+        $null = $sp.Children.Add($x)
+    }
+
+    # Bas de carte : j'aime, installations, actions
+    $bas = New-Object Windows.Controls.DockPanel
+    $bas.Margin = New-Object Windows.Thickness(0, 14, 0, 0)
+    $like = New-Object Windows.Controls.Button
+    $like.Style = $Script:Fenetre.FindResource('Lien')
+    $like.FontSize = 13
+    $like.Content = "$([string][char]$(if ($Pack.aime) { 0x2665 } else { 0x2661 }))  $([int]$Pack.likes)"
+    $like.Foreground = New-PinceauFige $(if ($Pack.aime) { '#FF375F' } else { '#C7C7CC' })
+    $like.ToolTip = if ($Pack.aime) { 'Retirer mon j''aime' } else { 'J''aime' }
+    $like.Margin = New-Object Windows.Thickness(-6, 0, 4, 0)
+    $like.Tag = $Pack
+    $like.Add_Click({ param($s, $e) Switch-LikeCommu $s.Tag })
+    [Windows.Controls.DockPanel]::SetDock($like, 'Left')
+    $null = $bas.Children.Add($like)
+    $nbI = [int]$Pack.installations
+    $inst = New-Texte "$nbI installation$(if ($nbI -gt 1) { 's' })" 12 'Normal' '#98989F'
+    $inst.VerticalAlignment = 'Center'
+    [Windows.Controls.DockPanel]::SetDock($inst, 'Left')
+    $null = $bas.Children.Add($inst)
+
+    $actions = New-Object Windows.Controls.StackPanel
+    $actions.Orientation = 'Horizontal'; $actions.HorizontalAlignment = 'Right'
+    $voir = New-Object Windows.Controls.Button
+    $voir.Style = $Script:Fenetre.FindResource('Secondaire')
+    $voir.Content = 'Modifier'
+    $voir.ToolTip = 'Ouvrir ce pack dans Composer pour en faire ta version'
+    $voir.Tag = $Pack
+    $voir.Add_Click({ param($s, $e) Open-PackJoueurDansComposer $s.Tag })
+    $null = $actions.Children.Add($voir)
+    $copie = Get-RecetteDepuisSource ([string]$Pack.id)
+    $etat = if ($copie) { Get-EtatRecette $copie @(Get-Couches $Script:CheminFiveM) } else { 'absent' }
+    $ins = New-Object Windows.Controls.Button
+    $ins.Style = $Script:Fenetre.FindResource('Pilule')
+    $ins.Content = switch ($etat) { 'ajour' { 'Installé' } 'absent' { 'Installer' } default { 'Réinstaller' } }
+    $ins.IsEnabled = $etat -ne 'ajour' -and $res.Mods.Count -gt 0
+    $ins.Margin = New-Object Windows.Thickness(8, 0, 0, 0)
+    $ins.Tag = $Pack
+    $ins.Add_Click({ param($s, $e) Start-InstallPackJoueur $s.Tag })
+    $null = $actions.Children.Add($ins)
+    $null = $bas.Children.Add($actions)
+    $null = $sp.Children.Add($bas)
+    $carte.Child = $sp
+    return $carte
+}
+
+function Switch-LikeCommu($Pack) {
+    try { $d = Set-LikeCommu ([string]$Pack.id) (-not $Pack.aime) }
+    catch { $null = Show-Alerte 'J''aime non envoyé' $_.Exception.Message; return }
+    foreach ($k in 'likes', 'installations', 'aime', 'installe') {
+        if ($null -ne $d.$k) { $Pack | Add-Member -NotePropertyName $k -NotePropertyValue $d.$k -Force }
+    }
+    Update-PacksJoueurs
+}
+
+function Open-PackJoueurDansComposer($Pack) {
+    $el = @($Pack.elements | Where-Object { Get-ModCatalogue $_ } | ForEach-Object { [string]$_ })
+    if (@($Script:Composition.Selection).Count -gt 0 -and
+        -not (Show-Alerte "Partir de « $($Pack.nom) » ?" 'Les mods cochés en ce moment seront remplacés par ceux de ce pack.' $true 'Continuer')) { return }
+    $nom = [string]$Pack.nom
+    if (-not (Get-PackCommuMien $Pack)) { $nom = ($nom + ' (ma version)') }
+    if ($nom.Length -gt 60) { $nom = $nom.Substring(0, 60) }
+    $Script:Composition = @{ Id = $null; Nom = $nom; Selection = $el; Base = '' }
+    $Script:MessageConflit = ''
+    Select-Outil 'PageComposer'
+}
+
+function Start-InstallPackJoueur($Pack) {
+    try { $r = Save-RecetteDepuisCommu $Pack } catch { $null = Show-Alerte 'Installation impossible' $_.Exception.Message; return }
+    Start-InstallRecette $r
+    if ($Script:C.PageCommu.Visibility -eq 'Visible') { Start-ChargementPacksJoueurs }
+}
+
+function Invoke-PublicationRecette($Recette, [bool]$Public) {
+    if ($Public) {
+        $msg = 'Tous les membres du serveur Discord 7734 pourront le voir, l''installer et le liker dans Communauté. Ton pseudo Discord sera affiché. Tu pourras le retirer quand tu veux.'
+        if (-not (Show-Alerte "Publier « $($Recette.nom) » ?" $msg $true 'Publier')) { return }
+    }
+    try { $r = Publish-Recette $Recette $Public }
+    catch { $null = Show-Alerte $(if ($Public) { 'Pack non publié' } else { 'Pack non retiré' }) $_.Exception.Message; return }
+    $Script:PacksJoueurs = $null
+    Update-PageComposer
+    if ($Public) { $null = Show-Alerte 'C''est publié' "« $($r.nom) » est visible dans Communauté. Si tu le modifies ici, la version publiée suit." }
+    else { $null = Show-Alerte 'Retiré de la Communauté' "« $($r.nom) » est de nouveau privé. Ses j'aime et installations sont gardés si tu le republies." }
 }
 
 # ---- Composer mon pack : catalogue de mods à cocher, résumé en direct, packs composés enregistrés sur ce PC
@@ -5531,7 +5834,9 @@ function Get-MetaMod($Mod) {
 }
 
 function New-CarteMod($Mod, [bool]$Coche, $Bloquants) {
-    $bloque = -not $Coche -and @($Bloquants).Count -gt 0
+    # Une liste vide passée par un « if » arrive en $null : @($null).Count vaut 1, d'où le filtre
+    $Bloquants = @($Bloquants | Where-Object { $_ })
+    $bloque = -not $Coche -and $Bloquants.Count -gt 0
     $carte = New-Object Windows.Controls.Border
     $carte.Style = $Script:Fenetre.FindResource('Verre')
     $carte.CornerRadius = New-Object Windows.CornerRadius(14)
@@ -5731,10 +6036,16 @@ function Save-Composition {
     if (-not $r) { $r = New-Recette $nom $el $Script:Composition.Base }
     $r.nom = $nom; $r.elements = $el
     try { $r = Save-Recette $r } catch { $null = Show-Alerte 'Pack non enregistré' $_.Exception.Message; return $null }
+    $info = "« $($r.nom) » est enregistré sur ce PC."
+    if ($r.publiee) {
+        # La version publiée suit les modifications
+        try { $r = Publish-Recette $r $true; $info += ' La version publiée dans Communauté est à jour.'; $Script:PacksJoueurs = $null }
+        catch { $null = Show-Alerte 'Communauté pas mise à jour' ("Ton pack est enregistré sur ce PC, mais la version publiée n'a pas suivi : " + $_.Exception.Message) }
+    }
     $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base }
     $Script:MessageConflit = ''
     Update-PageComposer
-    $C.TxtInfoRecette.Text = "« $($r.nom) » est enregistré sur ce PC."
+    $C.TxtInfoRecette.Text = $info
     $C.TxtInfoRecette.Visibility = 'Visible'
     return $r
 }
@@ -5762,13 +6073,17 @@ function Update-ListeRecettes {
             'maj'     { $sous += 'Mise à jour dispo' }
             'modifie' { $sous += 'Modifié depuis l''installation' }
         }
-        $boutons = New-Object Windows.Controls.StackPanel
-        $boutons.Orientation = 'Horizontal'
+        if ($r.publiee) { $sous += 'Publié' }
+        elseif ($r.source) { $sous += 'Depuis Communauté' }
+        $boutons = New-Object Windows.Controls.WrapPanel   # passe à la ligne si la colonne est trop étroite
         $actions = New-Object Collections.Generic.List[object]
         $actions.Add(@('Modifier', 'modifier'))
         if ($etat -eq 'absent') { $actions.Add(@('Installer', 'installer')) }
         elseif ($etat -eq 'ajour') { $actions.Add(@('Désinstaller', 'desinstaller')) }
         else { $actions.Add(@('Réinstaller', 'installer')); $actions.Add(@('Désinstaller', 'desinstaller')) }
+        if ($Script:Config.serveur -and -not $r.source) {
+            if ($r.publiee) { $actions.Add(@('Retirer', 'retirer')) } else { $actions.Add(@('Publier', 'publier')) }
+        }
         $actions.Add(@('Supprimer', 'supprimer'))
         foreach ($a in $actions) {
             $b = New-Object Windows.Controls.Button
@@ -5799,10 +6114,18 @@ function Invoke-ActionRecette([string]$Action, [string]$Id) {
         'modifier' { Open-Recette $Id }
         'installer' { Start-InstallRecette $r }
         'desinstaller' { Start-DesinstallRecette $r }
+        'publier' { Invoke-PublicationRecette $r $true }
+        'retirer' { Invoke-PublicationRecette $r $false }
         'supprimer' {
             $installe = (Get-EtatRecette $r @(Get-Couches $Script:CheminFiveM)) -ne 'absent'
             $msg = if ($installe) { 'Il disparaît de ce PC, mais reste installé dans le jeu. Pour retrouver tes graphismes d''avant, désinstalle-le d''abord.' } else { 'Il disparaît de ce PC. Les mods du catalogue restent disponibles.' }
+            if ($r.serveur_id) { $msg += ' Il est aussi supprimé de la Communauté, avec ses j''aime.' }
             if (-not (Show-Alerte "Supprimer « $($r.nom) » ?" $msg $true 'Supprimer')) { return }
+            if (-not (Remove-RecetteServeur $r)) {
+                $null = Show-Alerte 'Suppression impossible' 'Le serveur ne répond pas ou ta session a expiré : ton pack est toujours dans la Communauté. Reconnecte-toi puis réessaie.'
+                return
+            }
+            $Script:PacksJoueurs = $null
             $null = Remove-Recette $Id
             if ($Script:Composition.Id -eq $Id) { $Script:Composition.Id = $null }
             Update-PageComposer
@@ -5838,6 +6161,8 @@ function Start-InstallRecette($Recette) {
     $Script:JouerApres = $false
     Invoke-Operation $Script:C.BtnInstallerRecette 'Installation…' {
         Install-Recette $Script:RecetteEnCours $Script:CheminFiveM
+        # Pack d'un autre joueur : compte une installation dans la Communauté (une fois par membre)
+        if ($Script:RecetteEnCours.source) { $null = Send-InstallationCommu ([string]$Script:RecetteEnCours.source); $Script:PacksJoueurs = $null }
         Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
         $texte = "« $($Script:RecetteEnCours.nom) » est installé. En cas de souci, passe par Backup ou « Désinstaller »."
         if (Get-ExeFiveM) { $Script:JouerApres = Show-Alerte "C'est prêt" $texte $true 'Jouer' 'Plus tard' }
@@ -6563,7 +6888,8 @@ function Start-Interface {
             'ZoneCommande', 'TxtCmdAmbiance', 'SegCmdStyle', 'SegCmdFps', 'TxtCmdMessage', 'TxtCmdInfo', 'BtnCommander',
             'PageComposer', 'ZonePartirPack', 'ListePacksBase', 'TxtPacksBase', 'ListeModsCatalogue', 'TxtCatalogueVide', 'TxtNomRecette',
             'TxtNbMods', 'TxtTailleRecette', 'TxtNiveauFps', 'BarreFps', 'TxtFpsRecette', 'AlerteConflit', 'TxtConflit', 'ListeModsChoisis',
-            'TxtAucunMod', 'BtnViderRecette', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes'
+            'TxtAucunMod', 'BtnViderRecette', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes',
+            'ZonePacksJoueurs', 'BtnComposerCommu', 'ListePacksJoueurs', 'TxtPacksJoueurs'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
     $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
@@ -6881,6 +7207,7 @@ function Start-Interface {
     $C.BtnViderRecette.Add_Click({ $Script:Composition.Selection = @(); $Script:MessageConflit = ''; Update-PageComposer })
     $C.BtnEnregistrerRecette.Add_Click({ $null = Save-Composition })
     $C.BtnInstallerRecette.Add_Click({ $r = Save-Composition; if ($r) { Start-InstallRecette $r } })
+    $C.BtnComposerCommu.Add_Click({ Select-Outil 'PageComposer' })
     $C.BtnViderArchives.Add_Click({
         $n = @(Get-ArchivesGardees).Count
         if ($n -eq 0) { return }

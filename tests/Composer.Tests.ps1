@@ -159,7 +159,7 @@ Test-Que 'fichier abîmé : liste vide, pas de plantage' {
 }
 Test-Que 'publication : corps sans lien ni chemin, et refus sans serveur' {
     $c = Get-CorpsPublication $Script:R1
-    (@($c.Keys) -join ',') -eq 'nom,elements,base' -and $c.elements.Count -eq 2 -and
+    (@($c.Keys) -join ',') -eq 'nom,elements,public' -and $c.elements.Count -eq 2 -and $c.public -eq $true -and
     (Get-Erreur { Publish-Recette $Script:R1 }) -like '*serveur*'
 }
 

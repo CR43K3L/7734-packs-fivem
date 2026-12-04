@@ -51,11 +51,14 @@ function Read-Contenu {
     $Script:Depot = [string]$Script:Cfg.depot_github
     $Script:ListePacks = New-Object Collections.ArrayList
     foreach ($p in @($Script:Cfg.packs)) { if ($p) { $null = $Script:ListePacks.Add($p) } }
+    $Script:ListeElements = New-Object Collections.ArrayList
+    foreach ($e in @($Script:Cfg.catalogue)) { if ($e) { $null = $Script:ListeElements.Add($e) } }
     Read-PacksPerso
     foreach ($p in $Script:ListePacks) { Set-Prop $p '_apercu' ([string](Get-CheminImageLocal ([string]$p.image))) }   # aperçu des affiches, jamais enregistré
     $Script:ListeActus = New-Object Collections.ArrayList
     foreach ($a in @($Script:Cfg.actus)) { if ($a) { $null = $Script:ListeActus.Add($a) } }
     Update-LibellesSortie   # pastilles « BROUILLON » / « LE 01/01 18:00 », jamais enregistrées
+    Update-AffichageElements
 }
 
 function Save-Contenu([switch]$Forcer) {
@@ -82,6 +85,9 @@ function Save-Contenu([switch]$Forcer) {
         [pscustomobject]$copie
     })
     Set-Prop $Script:Cfg 'actus' $actus
+    # Catalogue (2.0) : sans les champs d'affichage et, avec le serveur, sans les liens Google Drive
+    if ($Script:ListeElements.Count) { Set-Prop $Script:Cfg 'catalogue' ([object[]](Get-CataloguePublic $avecServeur)) }
+    elseif ($Script:Cfg.PSObject.Properties['catalogue']) { $Script:Cfg.PSObject.Properties.Remove('catalogue') }
     $json = $Script:Cfg | ConvertTo-Json -Depth 8
     # ConvertTo-Json (PowerShell 5) échappe certains caractères : on les remet lisibles
     $json = $json -replace '\\u0027', "'" -replace '\\u0026', '&' -replace '\\u003c', '<' -replace '\\u003e', '>'
@@ -99,7 +105,7 @@ function Save-ContenuProtege {
     $recharger = Show-Alerte 'Le contenu a changé ailleurs' 'packs.json a été modifié en dehors du Studio pendant qu''il était ouvert. « Recharger » affiche cette nouvelle version (vos changements en cours dans le Studio sont abandonnés). « Écraser » garde la version du Studio.' $true 'Recharger' 'Écraser'
     if ($recharger) {
         Read-Contenu
-        Update-ListePacks 0; Update-ListeActus 0; Show-Sondage
+        Update-ListePacks 0; Update-ListeActus 0; Update-ListeElements $null; Show-Sondage
         $Script:Chargement = $true; $Script:S.TxtDiscord.Text = [string]$Script:Cfg.discord; $Script:Chargement = $false
         $Script:Modifie = $false; Update-EtatPublication
         return $false
@@ -192,6 +198,13 @@ function Get-LiensPublics {
         if (-not $l -and $Script:LiensServeur -and $Script:LiensServeur.ContainsKey([string]$p.id)) { $l = $Script:LiensServeur[[string]$p.id] }
         if ($l) { $liens[[string]$p.id] = $l }
     }
+    # Mods du catalogue : mêmes règles (donnés aux membres du serveur Discord seulement)
+    foreach ($e in @($Script:ListeElements | Where-Object { $_ })) {
+        Set-IdElement $e
+        $l = [string]$e.lien
+        if (-not $l -and $Script:LiensServeur -and $Script:LiensServeur.ContainsKey([string]$e.id)) { $l = $Script:LiensServeur[[string]$e.id] }
+        if ($l) { $liens[[string]$e.id] = $l }
+    }
     return $liens
 }
 
@@ -214,7 +227,7 @@ function Read-PacksPerso {
             $Script:PersoCharges = $true
         } catch { $Script:ErreurPerso = [string]$_ }
     }
-    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso -and -not $_.lien -and $_.id })) {
+    foreach ($p in @(@($Script:ListePacks | Where-Object { -not $_.perso }) + @($Script:ListeElements) | Where-Object { $_ -and -not $_.lien -and $_.id })) {
         $id = [string]$p.id
         $l = if ($locaux.ContainsKey($id)) { $locaux[$id] } elseif ($Script:LiensServeur.ContainsKey($id)) { $Script:LiensServeur[$id] } else { '' }
         if ($l) { Set-Prop $p 'lien' $l }
@@ -360,6 +373,82 @@ function Set-NouveautesPack($Pack, [string]$Texte) {
     if (-not $trouve -and $Texte) { $liste.Insert(0, [pscustomobject][ordered]@{ version = $v; date = (Get-Date).ToString('yyyy-MM-dd'); texte = $Texte }) }
     if ($liste.Count) { Set-Prop $Pack 'historique' ([object[]]$liste.ToArray()) }
     elseif ($Pack.PSObject.Properties['historique']) { $Pack.PSObject.Properties.Remove('historique') }
+}
+
+# ---------------------------------------------------------------- Catalogue (2.0)
+# Les mods un par un ; un pack deviendra une liste de ces éléments. Comme pour mes packs, les infos sont publiques
+# dans packs.json (« catalogue ») mais les liens Google Drive restent sur le serveur, sous l'identifiant « el-… ».
+
+$Script:CategoriesDefaut = @('Routes', 'Arbres et végétation', 'Stations essence', 'Bâtiments', 'Lumières', 'Météo et ciel', 'Eau', 'Effets', 'Panneaux', 'Textures', 'ReShade', 'ENB')
+$Script:LibellesImpact = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd' }
+
+function Set-IdElement($El) {
+    if ([string]$El.id) { return }
+    $base = 'el-' + (Get-Slug ([string]$El.nom)); $id = $base; $n = 2
+    while (@($Script:ListeElements | Where-Object { $_ -ne $El -and [string]$_.id -eq $id }).Count -gt 0) { $id = "$base-$n"; $n++ }
+    Set-Prop $El 'id' $id
+}
+
+function Get-CategoriesElements {
+    $res = New-Object Collections.Generic.List[string]
+    foreach ($c in @($Script:CategoriesDefaut) + @($Script:ListeElements | ForEach-Object { ([string]$_.categorie).Trim() })) {
+        if ($c -and -not ($res | Where-Object { $_ -ieq $c })) { $res.Add($c) }
+    }
+    return , $res
+}
+
+function Get-IncompatiblesElement($El) { return @($El.incompatibles | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+
+function Set-IncompatibiliteElements($A, $B, [bool]$Oui) {
+    # Toujours dans les deux sens : si A gêne B, B gêne A
+    Set-IdElement $A; Set-IdElement $B
+    foreach ($paire in @(@($A, $B), @($B, $A))) {
+        $x = $paire[0]; $autre = [string]$paire[1].id
+        $liste = @(Get-IncompatiblesElement $x | Where-Object { $_ -ne $autre })
+        if ($Oui) { $liste += $autre }
+        if ($liste.Count) { Set-Prop $x 'incompatibles' ([object[]]$liste) }
+        elseif ($x.PSObject.Properties['incompatibles']) { $x.PSObject.Properties.Remove('incompatibles') }
+    }
+}
+
+function Remove-Element($El) {
+    $id = [string]$El.id
+    $null = $Script:ListeElements.Remove($El)
+    if (-not $id) { return }
+    foreach ($e in @($Script:ListeElements)) { if ((Get-IncompatiblesElement $e) -contains $id) { Set-IncompatibiliteElements $e $El $false } }
+}
+
+function Update-AffichageElements {
+    # Tri par catégorie puis par nom ; l'en-tête de catégorie n'est affiché que sur le premier de chaque groupe
+    $tries = @($Script:ListeElements | Sort-Object @{ Expression = { $c = ([string]$_.categorie).Trim(); if ($c) { "0$c" } else { '1' } } }, @{ Expression = { [string]$_.nom } })
+    $Script:ListeElements.Clear()
+    $precedente = $null
+    foreach ($e in $tries) {
+        $c = ([string]$e.categorie).Trim(); if (-not $c) { $c = 'Sans catégorie' }
+        Set-Prop $e '_groupe' $(if ($c -ne $precedente) { $c.ToUpper() } else { '' })
+        $precedente = $c
+        $null = $Script:ListeElements.Add($e)
+        Update-SousElement $e
+    }
+}
+
+function Update-SousElement($El) {
+    $m = @()
+    if ($El.taille) { $m += [string]$El.taille }
+    if ($Script:LibellesImpact.ContainsKey([string]$El.impact)) { $m += 'FPS : ' + $Script:LibellesImpact[[string]$El.impact] }
+    $n = @(Get-IncompatiblesElement $El).Count
+    if ($n) { $m += "$n incompatible$(if ($n -gt 1) { 's' })" }
+    if (-not $El.lien) { $m += 'sans lien' }
+    Set-Prop $El '_sous' ($m -join '  ·  ')
+}
+
+function Get-CataloguePublic([bool]$SansLiens) {
+    return @(foreach ($e in $Script:ListeElements) {
+        Set-IdElement $e
+        $copie = [ordered]@{}
+        foreach ($pr in $e.PSObject.Properties) { if (-not $pr.Name.StartsWith('_') -and -not ($SansLiens -and $pr.Name -eq 'lien')) { $copie[$pr.Name] = $pr.Value } }
+        [pscustomobject]$copie
+    })
 }
 
 function Get-Slug([string]$Texte) {
@@ -551,6 +640,38 @@ $Script:Xaml = @'
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
               <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- Pastille à cocher (catégories, incompatibilités du catalogue) -->
+    <Style x:Key="Puce" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="#F5F5F7"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,6,6"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#3A3A3C" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/><Setter TargetName="b" Property="BorderBrush" Value="#8E8E93"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PuceRouge" TargetType="ToggleButton" BasedOn="{StaticResource Puce}">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#3A3A3C" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#55FF453A"/><Setter TargetName="b" Property="BorderBrush" Value="#FF453A"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -941,6 +1062,93 @@ $Script:Xaml = @'
             <TextBlock x:Name="TxtDateSortieActuInfo" Style="{StaticResource Aide}" Text="Programmée : l'actualité apparaît dans l'appli à la date choisie. Pratique pour annoncer un pack le jour de sa sortie."/>
             <TextBlock x:Name="TxtAucuneActuS" Style="{StaticResource Aide}" Text="Aucune actualité : cliquez sur « + Nouvelle »." Margin="2,16,0,0"/>
           </StackPanel>
+        </Grid>
+
+        <!-- CATALOGUE : les mods un par un, pour composer les packs (2.0) -->
+        <Grid x:Name="PageCatalogue" Margin="40,0,40,24" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="290"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
+            <TextBlock Text="Catalogue" Style="{StaticResource Titre}"/>
+            <TextBlock x:Name="TxtCatResume" Text="Tes mods un par un (routes, arbres, stations essence…). Ils serviront à composer les packs dans l'appli 2.0." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
+          </StackPanel>
+          <DockPanel Grid.Row="1" Margin="0,0,18,0">
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
+              <Button x:Name="BtnElAjouter" Style="{StaticResource Pilule}" Content="+ Nouveau mod" Padding="14,7"/>
+              <Button x:Name="BtnElSuppr" Style="{StaticResource Icone}" Content="&#xE74D;" Margin="6,0,0,0"/>
+            </StackPanel>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="6">
+              <ListBox x:Name="LstElements" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Margin="0,1">
+                      <TextBlock Text="{Binding _groupe}" FontSize="10.5" FontWeight="Bold" Foreground="#FF375F" Margin="0,6,0,3">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding _groupe}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                              <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"><Setter Property="Foreground" Value="#D9FFFFFF"/></DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                      <TextBlock Text="{Binding nom}" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Text="{Binding _sous}" FontSize="11" Foreground="White" Opacity="0.55" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+          </DockPanel>
+          <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="FormElement" Margin="0,0,12,0" MaxWidth="900" HorizontalAlignment="Left">
+              <TextBlock Text="Nom" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
+              <TextBox x:Name="TxtElNom" Style="{StaticResource Champ}"/>
+              <TextBlock Text="Catégorie" Style="{StaticResource Etiquette}"/>
+              <WrapPanel x:Name="PnlElCategories"/>
+              <TextBox x:Name="TxtElCategorie" Style="{StaticResource Champ}" Width="280" HorizontalAlignment="Left"/>
+              <TextBlock Style="{StaticResource Aide}" Text="Choisis une catégorie, ou écris-en une nouvelle."/>
+              <TextBlock Text="Description courte" Style="{StaticResource Etiquette}"/>
+              <TextBox x:Name="TxtElDesc" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="60" VerticalScrollBarVisibility="Auto"/>
+              <TextBlock Text="Lien Google Drive du fichier (.rpf ou .zip)" Style="{StaticResource Etiquette}"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="TxtElLien" Style="{StaticResource Champ}"/>
+                <Button x:Name="BtnElVerifier" Grid.Column="1" Style="{StaticResource Secondaire}" Content="Vérifier" Margin="8,0,0,0"/>
+              </Grid>
+              <TextBlock x:Name="TxtElVerif" Style="{StaticResource Aide}"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Taille" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtElTaille" Style="{StaticResource Champ}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Version (facultatif)" Style="{StaticResource Etiquette}"/>
+                  <TextBox x:Name="TxtElVersion" Style="{StaticResource Champ}"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock Text="Impact sur les FPS" Style="{StaticResource Etiquette}"/>
+              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+                <StackPanel x:Name="SegElImpact" Orientation="Horizontal">
+                  <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Non indiqué" Tag=""/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Léger" Tag="leger"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Moyen" Tag="moyen"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Lourd" Tag="lourd"/>
+                </StackPanel>
+              </Border>
+              <TextBlock Style="{StaticResource Aide}" Text="Sert à estimer les FPS d'un pack pendant que le joueur le compose."/>
+              <TextBlock Text="Image" Style="{StaticResource Etiquette}"/>
+              <StackPanel Width="190" HorizontalAlignment="Left">
+                <Border x:Name="ImgEl" Height="110" CornerRadius="10" Style="{StaticResource Verre}"/>
+                <StackPanel Orientation="Horizontal"><Button x:Name="BtnElImage" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnElImageX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+              </StackPanel>
+              <TextBlock Text="Incompatible avec" Style="{StaticResource Etiquette}"/>
+              <WrapPanel x:Name="PnlElIncompat"/>
+              <TextBlock x:Name="TxtElIncompat" Style="{StaticResource Aide}" Text="L'appli empêchera de les mettre ensemble dans un même pack (ex. : QuantV et une neige au sol)."/>
+            </StackPanel>
+          </ScrollViewer>
+          <TextBlock x:Name="TxtAucunElement" Grid.Row="1" Grid.Column="1" Style="{StaticResource Aide}" Text="Aucun mod pour l'instant : clique sur « + Nouveau mod »." Margin="2,0,0,0" VerticalAlignment="Top"/>
         </Grid>
 
         <!-- SONDAGE -->
@@ -1405,6 +1613,120 @@ function Set-ChampActu([string]$Nom, $Valeur) {
     Set-Modifie
 }
 
+# ---- Catalogue
+
+function Update-ListeElements($Choisi) {
+    $C = $Script:S
+    Update-AffichageElements
+    $C.LstElements.ItemsSource = $null
+    $C.LstElements.ItemsSource = $Script:ListeElements
+    if ($Choisi -and $Script:ListeElements.Contains($Choisi)) { $C.LstElements.SelectedItem = $Choisi }
+    elseif ($Script:ListeElements.Count) { $C.LstElements.SelectedIndex = 0 }
+    $n = $Script:ListeElements.Count
+    $nc = @($Script:ListeElements | ForEach-Object { ([string]$_.categorie).Trim().ToLower() } | Where-Object { $_ } | Sort-Object -Unique).Count
+    $C.TxtCatResume.Text = if ($n) { "$n mod$(if ($n -gt 1) { 's' }) dans $nc catégorie$(if ($nc -gt 1) { 's' }). Ils serviront à composer les packs dans l'appli 2.0." } else { 'Tes mods un par un (routes, arbres, stations essence…). Ils serviront à composer les packs dans l''appli 2.0.' }
+    Show-ElementForm
+}
+
+function Show-ElementForm {
+    $C = $Script:S
+    $e = $C.LstElements.SelectedItem
+    $C.FormElement.Visibility = if ($e) { 'Visible' } else { 'Collapsed' }
+    $C.TxtAucunElement.Visibility = if ($e) { 'Collapsed' } else { 'Visible' }
+    if (-not $e) { return }
+    $Script:Chargement = $true
+    try {
+        $C.TxtElNom.Text = [string]$e.nom
+        $C.TxtElCategorie.Text = [string]$e.categorie
+        $C.TxtElDesc.Text = [string]$e.description
+        $C.TxtElLien.Text = [string]$e.lien
+        $C.TxtElTaille.Text = [string]$e.taille
+        $C.TxtElVersion.Text = [string]$e.version
+        $C.TxtElVerif.Text = if ($e.fichier) { "Fichier sur Drive : $($e.fichier)" } else { 'Colle le lien de partage du fichier, puis « Vérifier » : la taille se remplit toute seule.' }
+        foreach ($rb in $C.SegElImpact.Children) { $rb.IsChecked = ([string]$rb.Tag -eq [string]$e.impact) }
+        Set-Image $C.ImgEl ([string]$e.image)
+        Update-PucesCategories
+        Update-PucesIncompat
+    } finally { $Script:Chargement = $false }
+}
+
+function Update-PucesCategories {
+    $C = $Script:S
+    $e = $C.LstElements.SelectedItem
+    $C.PnlElCategories.Children.Clear()
+    $style = $Script:Fenetre.FindResource('Puce')
+    foreach ($cat in (Get-CategoriesElements)) {
+        $rb = New-Object Windows.Controls.RadioButton
+        $rb.Style = $style; $rb.Content = $cat; $rb.GroupName = 'elcat'
+        $rb.IsChecked = [bool]($e -and ([string]$e.categorie).Trim() -ieq $cat)
+        $rb.Add_Click({ param($s, $a) Set-CategorieElement ([string]$s.Content) })
+        $null = $C.PnlElCategories.Children.Add($rb)
+    }
+}
+
+function Set-CategorieElement([string]$Categorie) {
+    if ($Script:Chargement) { return }
+    $e = $Script:S.LstElements.SelectedItem
+    if (-not $e) { return }
+    Set-Prop $e 'categorie' $Categorie.Trim()
+    Set-Modifie
+    Update-ListeElements $e
+}
+
+function Update-PucesIncompat {
+    $C = $Script:S
+    $e = $C.LstElements.SelectedItem
+    $C.PnlElIncompat.Children.Clear()
+    $autres = @($Script:ListeElements | Where-Object { $_ -ne $e })
+    if (-not $e -or $autres.Count -eq 0) {
+        $C.TxtElIncompat.Text = 'Ajoute d''autres mods : tu pourras ensuite indiquer ceux qui ne vont pas ensemble.'
+        return
+    }
+    $C.TxtElIncompat.Text = 'L''appli empêchera de les mettre ensemble dans un même pack (ex. : QuantV et une neige au sol). Marqué dans les deux sens.'
+    $style = $Script:Fenetre.FindResource('PuceRouge')
+    $mes = Get-IncompatiblesElement $e
+    foreach ($o in $autres) {
+        $tb = New-Object Windows.Controls.Primitives.ToggleButton
+        $tb.Style = $style; $tb.Content = [string]$o.nom; $tb.Tag = $o
+        $tb.IsChecked = [bool]([string]$o.id -and $mes -contains [string]$o.id)
+        $tb.Add_Click({
+            param($s, $a)
+            $e = $Script:S.LstElements.SelectedItem
+            if (-not $e) { return }
+            Set-IncompatibiliteElements $e $s.Tag ([bool]$s.IsChecked)
+            Update-SousElement $e; Update-SousElement $s.Tag
+            $Script:S.LstElements.Items.Refresh()
+            Set-Modifie
+        })
+        $null = $C.PnlElIncompat.Children.Add($tb)
+    }
+}
+
+function Set-ChampElement([string]$Nom, $Valeur) {
+    if ($Script:Chargement) { return }
+    $e = $Script:S.LstElements.SelectedItem
+    if (-not $e) { return }
+    Set-Prop $e $Nom $Valeur
+    Update-SousElement $e
+    Set-Modifie
+}
+
+function Select-ImageElement {
+    $e = $Script:S.LstElements.SelectedItem
+    if (-not $e) { return }
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'Choisir une image'
+    $dlg.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'
+    if (-not $dlg.ShowDialog($Script:Fenetre)) { return }
+    Set-IdElement $e
+    $nom = [string]$e.id + '-image' + [IO.Path]::GetExtension($dlg.FileName).ToLower()
+    $dest = Join-Path $PSScriptRoot "images\$nom"
+    [IO.Directory]::CreateDirectory((Split-Path $dest)) | Out-Null
+    Copy-Item -LiteralPath $dlg.FileName -Destination $dest -Force
+    Set-ChampElement 'image' (Get-UrlImage $nom)
+    Set-Image $Script:S.ImgEl ([string]$e.image)
+}
+
 # ---- Sondage
 
 function Show-Sondage {
@@ -1766,7 +2088,7 @@ function New-BarreStat([string]$Libelle, [int]$N, [int]$Max, [string]$Couleur) {
 
 function Show-PageStudio([string]$Nom) {
     $C = $Script:S
-    foreach ($p in 'PageUne', 'PagePacks', 'PageActus', 'PageSondage', 'PageStats', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
+    foreach ($p in 'PageUne', 'PagePacks', 'PageCatalogue', 'PageActus', 'PageSondage', 'PageStats', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
     if ($Nom -eq 'PageUne') { Show-Une }
     if ($Nom -eq 'PageStats') { Show-Stats }
 }
@@ -1821,6 +2143,7 @@ function Start-Studio {
     $noms = 'BtnFermer', 'BtnReduire', 'Logo', 'PointEtat', 'TxtEtat', 'TxtEtatSous', 'BtnPublier', 'Nav',
             'PagePacks', 'BtnPackAjouter', 'BtnPackHaut', 'BtnPackBas', 'BtnPackSuppr', 'LstPacks', 'FormPack', 'TxtNom', 'TxtDescription',
             'TxtLien', 'BtnVerifier', 'TxtVerif', 'TxtTaille', 'TxtVersion', 'TxtNouveautesTitre', 'TxtNouveautes', 'TxtHistorique', 'ChkGta', 'ImgCouv', 'BtnCouv', 'BtnCouvX', 'CompS', 'BtnCompAjouter',
+            'PageCatalogue', 'TxtCatResume', 'BtnElAjouter', 'BtnElSuppr', 'LstElements', 'FormElement', 'TxtElNom', 'PnlElCategories', 'TxtElCategorie', 'TxtElDesc', 'TxtElLien', 'BtnElVerifier', 'TxtElVerif', 'TxtElTaille', 'TxtElVersion', 'SegElImpact', 'ImgEl', 'BtnElImage', 'BtnElImageX', 'PnlElIncompat', 'TxtElIncompat', 'TxtAucunElement',
             'PageActus', 'BtnActuAjouter', 'BtnActuHaut', 'BtnActuBas', 'BtnActuSuppr', 'LstActus', 'FormActu', 'TxtActuTitre',
             'TxtActuTexte', 'TxtActuDate', 'TxtActuLien', 'TxtAucuneActuS',
             'PageSondage', 'CarteActuel', 'TxtSEtat', 'TxtSQuestion', 'TxtSOptions', 'TxtSResultats', 'BtnVoirResultats', 'BtnFinSondage',
@@ -1848,6 +2171,7 @@ function Start-Studio {
     $Script:Pages = @(
         [pscustomobject]@{ Nom = 'À la une';    Icone = [string][char]0xE734; Page = 'PageUne' },
         [pscustomobject]@{ Nom = 'Packs';       Icone = [string][char]0xE8F1; Page = 'PagePacks' },
+        [pscustomobject]@{ Nom = 'Catalogue';   Icone = [string][char]0xE7B8; Page = 'PageCatalogue' },
         [pscustomobject]@{ Nom = 'Actualités';  Icone = [string][char]0xE8BD; Page = 'PageActus' },
         [pscustomobject]@{ Nom = 'Sondage';     Icone = [string][char]0xE8FD; Page = 'PageSondage' },
         [pscustomobject]@{ Nom = 'Statistiques'; Icone = [string][char]0xE9D2; Page = 'PageStats' },
@@ -1996,6 +2320,51 @@ function Start-Studio {
     $C.BtnActuHaut.Add_Click({ $i = $Script:S.LstActus.SelectedIndex; if ($i -gt 0) { $o = $Script:ListeActus[$i]; $Script:ListeActus.RemoveAt($i); $Script:ListeActus.Insert($i - 1, $o); Set-Modifie; Update-ListeActus ($i - 1) } })
     $C.BtnActuBas.Add_Click({ $i = $Script:S.LstActus.SelectedIndex; if ($i -ge 0 -and $i -lt $Script:ListeActus.Count - 1) { $o = $Script:ListeActus[$i]; $Script:ListeActus.RemoveAt($i); $Script:ListeActus.Insert($i + 1, $o); Set-Modifie; Update-ListeActus ($i + 1) } })
 
+    # ---- Catalogue
+    $C.LstElements.Add_SelectionChanged({ if (-not $Script:Chargement) { Show-ElementForm } })
+    $C.TxtElNom.Add_TextChanged({ Set-ChampElement 'nom' $Script:S.TxtElNom.Text; if (-not $Script:Chargement) { $Script:S.LstElements.Items.Refresh() } })
+    $C.TxtElNom.Add_LostFocus({ $e = $Script:S.LstElements.SelectedItem; if ($e) { Update-ListeElements $e } })
+    $C.TxtElCategorie.Add_TextChanged({
+        if ($Script:Chargement) { return }
+        Set-ChampElement 'categorie' $Script:S.TxtElCategorie.Text.Trim()
+        $v = $Script:S.TxtElCategorie.Text.Trim()
+        foreach ($rb in $Script:S.PnlElCategories.Children) { $rb.IsChecked = ([string]$rb.Content -ieq $v) }
+    })
+    $C.TxtElCategorie.Add_LostFocus({ $e = $Script:S.LstElements.SelectedItem; if ($e) { Update-ListeElements $e } })
+    $C.TxtElDesc.Add_TextChanged({ Set-ChampElement 'description' $Script:S.TxtElDesc.Text })
+    $C.TxtElLien.Add_TextChanged({ Set-ChampElement 'lien' $Script:S.TxtElLien.Text.Trim(); if (-not $Script:Chargement) { $Script:S.LstElements.Items.Refresh() } })
+    $C.TxtElTaille.Add_TextChanged({ Set-ChampElement 'taille' $Script:S.TxtElTaille.Text.Trim(); if (-not $Script:Chargement) { $Script:S.LstElements.Items.Refresh() } })
+    $C.TxtElVersion.Add_TextChanged({ Set-ChampElement 'version' $Script:S.TxtElVersion.Text.Trim() })
+    foreach ($rb in $C.SegElImpact.Children) { $rb.Add_Click({ param($s, $a) Set-ChampElement 'impact' ([string]$s.Tag); $Script:S.LstElements.Items.Refresh() }) }
+    $C.BtnElVerifier.Add_Click({
+        $C = $Script:S
+        $e = $C.LstElements.SelectedItem
+        if (-not $e) { return }
+        $C.TxtElVerif.Text = 'Vérification…'; Invoke-Rafraichir
+        try {
+            $r = Test-LienDrive $C.TxtElLien.Text.Trim()
+            $C.TxtElTaille.Text = Format-TailleFr $r.Taille
+            if ($r.Nom) { Set-ChampElement 'fichier' $r.Nom }
+            $C.TxtElVerif.Text = "✓ Lien valide et public : $($r.Nom), $(Format-TailleFr $r.Taille)."
+        } catch { $C.TxtElVerif.Text = '✗ ' + $_.Exception.Message }
+    })
+    $C.BtnElImage.Add_Click({ Select-ImageElement })
+    $C.BtnElImageX.Add_Click({ Set-ChampElement 'image' ''; Set-Image $Script:S.ImgEl '' })
+    $C.BtnElAjouter.Add_Click({
+        # Nouveau mod dans la catégorie de celui affiché (pratique pour en ajouter plusieurs à la suite)
+        $cour = $Script:S.LstElements.SelectedItem
+        $n = [pscustomobject]@{ nom = 'Nouveau mod'; categorie = $(if ($cour) { [string]$cour.categorie } else { '' }); description = ''; lien = ''; taille = '' }
+        $null = $Script:ListeElements.Add($n)
+        Set-Modifie; Update-ListeElements $n
+        $Script:S.TxtElNom.Focus(); $Script:S.TxtElNom.SelectAll()
+    })
+    $C.BtnElSuppr.Add_Click({
+        $e = $Script:S.LstElements.SelectedItem
+        if (-not $e) { return }
+        if (-not (Show-Alerte 'Supprimer ce mod du catalogue ?' ([string]$e.nom + ' disparaît du catalogue et de la liste des incompatibilités des autres mods. Le fichier sur Google Drive n''est pas touché.') $true 'Supprimer')) { return }
+        Remove-Element $e; Set-Modifie; Update-ListeElements $null
+    })
+
     # Sondage
     $C.BtnCreerForm.Add_Click({ Start-Process 'https://forms.new' })
     $C.BtnLireForm.Add_Click({
@@ -2098,6 +2467,7 @@ function Start-Studio {
     $C.LstActus.ItemsSource = $Script:ListeActus
     if ($Script:ListeActus.Count -gt 0) { $C.LstActus.SelectedIndex = 0 }
     Show-ActuForm
+    Update-ListeElements $null
     Show-Sondage
     $C.Nav.SelectedIndex = 0
     if ($CapturePage) { $i = [array]::IndexOf(@($Script:Pages | ForEach-Object { $_.Page }), $CapturePage); if ($i -ge 0) { $C.Nav.SelectedIndex = $i } }
