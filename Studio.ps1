@@ -990,6 +990,19 @@ $Script:Xaml = @'
               </Border>
               <TextBlock Style="{StaticResource Aide}" Text="Badge affiché sur la page du pack. Si « Moyen » ou « Lourd » et que le joueur a une carte ancienne (GTX 10xx ou moins), l'appli le prévient."/>
 
+              <TextBlock Text="Réglages graphiques du pack" Style="{StaticResource Etiquette}"/>
+              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+                <StackPanel x:Name="SegReglages" Orientation="Horizontal">
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Aucun" Tag=""/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Performance" Tag="Performance"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Équilibré" Tag="Équilibré"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Qualité" Tag="Qualité"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Ultra" Tag="Ultra"/>
+                  <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Mes réglages" Tag="copie"/>
+                </StackPanel>
+              </Border>
+              <TextBlock x:Name="TxtReglagesPack" Style="{StaticResource Aide}"/>
+
               <TextBlock Text="Couleur du pack" Style="{StaticResource Etiquette}"/>
               <StackPanel Orientation="Horizontal">
                 <Border x:Name="ApercuCouleur" Width="40" Height="40" CornerRadius="10" Background="#3A3A3C"/>
@@ -1285,7 +1298,7 @@ $Script:Xaml = @'
             <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
             <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais). Le bouton « Rejoindre le Discord » apparaît dans l'onglet Communauté."/>
 
-            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0">
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0" Visibility="Collapsed">
               <Grid>
                 <StackPanel>
                   <TextBlock Text="Décorations de Noël" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
@@ -1459,6 +1472,7 @@ function Show-PackForm {
     Set-Image $C.ImgCouv ([string]$p.image)
     Show-ComparaisonsStudio
     foreach ($rb in $C.SegPerf.Children) { $rb.IsChecked = ([string]$rb.Tag -eq ([string]$p.performance).ToLower()) }
+    Show-ReglagesPack $p
     $C.TxtCouleur.Text = [string]$p.couleur
     Update-ApercuCouleur
     Show-GalerieStudio
@@ -1525,6 +1539,50 @@ function Update-ZoneNouveautes {
             elseif ($autres.Count) { 'Affiché aux joueurs avec les versions précédentes : ' + ($autres -join ', ') + '.' }
             else { 'Affiché aux joueurs sur la page du pack et dans la notification de mise à jour.' }
     } finally { $Script:Chargement = $avant }
+}
+
+# ---- Réglages graphiques d'un pack : un préréglage de l'appli, ou les réglages de ce PC copiés
+# (section graphics de %APPDATA%\CitizenFX\gta5_settings.xml). L'appli les propose au joueur après l'installation.
+
+function Show-ReglagesPack($Pack) {
+    $C = $Script:S
+    $r = $Pack.reglages
+    $tag = if (-not $r) { '' } elseif ($r -is [string]) { [string]$r } else { 'copie' }
+    foreach ($rb in $C.SegReglages.Children) { $rb.IsChecked = ([string]$rb.Tag -eq $tag) }
+    $C.TxtReglagesPack.Text = switch ($tag) {
+        ''      { 'Aucun : à la fin de l''installation, le joueur garde ses réglages sans question.' }
+        'copie' { "$(@($r.PSObject.Properties).Count) réglages copiés depuis ce PC. Le joueur choisit de les appliquer ou de garder les siens (les siens sont sauvegardés)." }
+        default { "Préréglage « $tag » de l'appli. Le joueur choisit de l'appliquer ou de garder ses réglages (les siens sont sauvegardés)." }
+    }
+}
+
+function Set-ReglagesPack([string]$Tag) {
+    if ($Script:Chargement) { return }
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    if ($Tag -eq 'copie') {
+        $f = Join-Path $env:APPDATA 'CitizenFX\gta5_settings.xml'
+        $valeurs = [ordered]@{}
+        try {
+            $doc = New-Object Xml.XmlDocument
+            $doc.Load($f)
+            foreach ($n in @($doc.SelectNodes('/Settings/graphics/*'))) {
+                if ($n.Name -eq 'DX_Version' -or -not $n.Attributes['value']) { continue }
+                $valeurs[$n.Name] = [string]$n.Attributes['value'].Value
+            }
+        } catch { }
+        if ($valeurs.Count -eq 0) {
+            $null = Show-Alerte 'Réglages introuvables' "Impossible de lire $f. Lance FiveM une fois sur ce PC, règle les graphismes comme tu veux pour ce pack, ferme le jeu puis réessaie."
+            Show-ReglagesPack $p
+            return
+        }
+        Set-ChampPack 'reglages' ([pscustomobject]$valeurs)
+    } elseif ($Tag) {
+        Set-ChampPack 'reglages' $Tag
+    } elseif ($p.PSObject.Properties['reglages']) {
+        $p.PSObject.Properties.Remove('reglages'); Set-Modifie
+    }
+    Show-ReglagesPack $p
 }
 
 function Set-ChampPack([string]$Nom, $Valeur) {
@@ -2150,7 +2208,7 @@ function Start-Studio {
             'BtnCreerForm', 'TxtLienForm', 'BtnLireForm', 'TxtFormInfo', 'TxtLienCsv', 'BtnTesterCsv', 'TxtCsvInfo',
             'PageReglages', 'TxtDiscord', 'ChkDecorations', 'CartePerso', 'TxtPersoAide', 'ChkPerso', 'ZoneProprietaires', 'TxtProprietaires', 'TxtServeur', 'TxtCleAdmin', 'BtnTesterServeur', 'TxtServeurInfo', 'TxtVersionActuelle', 'TxtNouvelleVersion', 'TxtNotesVersion', 'BtnPublierVersion',
             'Voile', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
-            'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
+            'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'SegReglages', 'TxtReglagesPack', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
             'ImgTeaser', 'BtnTeaser', 'BtnTeaserX',
             'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage',
@@ -2252,6 +2310,7 @@ function Start-Studio {
     $C.BtnCompAjouter.Add_Click({ Add-ComparaisonStudio })
     $C.BtnGalerieAjouter.Add_Click({ Add-CapturesGalerie })
     foreach ($rb in $C.SegPerf.Children) { $rb.Add_Click({ param($s, $e) Set-ChampPack 'performance' ([string]$s.Tag) }) }
+    foreach ($rb in $C.SegReglages.Children) { $rb.Add_Click({ param($s, $e) Set-ReglagesPack ([string]$s.Tag) }) }
 
     # Sortie (packs et actualités)
     foreach ($rb in $C.SegSortie.Children) { $rb.Add_Click({ param($s, $e) Set-ModeSortiePack ([string]$s.Tag); $Script:S.LstPacks.Items.Refresh() }) }
