@@ -99,16 +99,14 @@
                       "version":  "1.0",
                       "taille":  "3,99 Go",
                       "description":  "",
-                      "image":  "",
+                      "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-couverture.png",
                       "avant":  "",
                       "apres":  "",
                       "dossier_gta":  true,
-                      "sortie":  "2026-12-25T18:00:00+01:00",
+                      "sortie":  "2026-12-04T02:07:51+01:00",
                       "performance":  "moyen",
                       "galerie":  [
-                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-1.png",
-                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-2.png",
-                                      "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/pack-winter-1-galerie-3.png"
+
                                   ],
                       "id":  "pack-winter-1"
                   },
