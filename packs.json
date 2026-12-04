@@ -149,6 +149,15 @@
                       },
     "catalogue":  [
                       {
+                          "nom":  "WATER OVERHAUL V1",
+                          "categorie":  "Eau",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "moyen",
+                          "id":  "el-water-overhaul-v1",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-water-overhaul-v1-image.png"
+                      },
+                      {
                           "nom":  "ALEATOIRE",
                           "categorie":  "Lampadaires",
                           "description":  "",
@@ -291,6 +300,24 @@
                           "impact":  "leger",
                           "id":  "el-vegetation-sakura",
                           "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-vegetation-sakura-image.jpg"
+                      },
+                      {
+                          "nom":  "SUMMER V1",
+                          "categorie":  "Végétation",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-summer-v1",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-summer-v1-image.png",
+                          "impact":  "leger"
+                      },
+                      {
+                          "nom":  "SUMMER V2",
+                          "categorie":  "Végétation",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-summer-v2",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-summer-v2-image.png"
                       }
                   ]
 }
