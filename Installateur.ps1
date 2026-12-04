@@ -12,7 +12,8 @@ param(
     [switch]$CaptureAlerte,
     [string]$CaptureTaille,
     [string]$CaptureEcran,
-    [string]$CaptureAccueil
+    [string]$CaptureAccueil,
+    [string]$CaptureMods
 )
 
 $ErrorActionPreference = 'Stop'
@@ -788,6 +789,8 @@ function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$Depu
             ajoutes    = $ajoutes.ToArray()
             remplaces  = $remplaces.ToArray()
         }
+        # Pack composé : mods installés ("id@version"), pour savoir s'il est à jour
+        if ($Infos.elements) { $etat['elements'] = @($Infos.elements) }
         $etat | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $dCouche 'installe.json') -Encoding UTF8
         return $etat
     }
@@ -840,7 +843,8 @@ function Install-Plan([hashtable]$Infos, $Plan, [hashtable]$Sources, [bool]$Depu
             }
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
             $src = $Sources[$f.Source]
-            if ($DepuisZip) { [IO.Compression.ZipFileExtensions]::ExtractToFile($src, $dst, $true) }
+            # Entrée de zip ou fichier extrait (un pack composé peut mélanger les deux : un .zip et un .rar)
+            if ($src -is [IO.Compression.ZipArchiveEntry]) { [IO.Compression.ZipFileExtensions]::ExtractToFile($src, $dst, $true) }
             else { [IO.File]::Copy($src, $dst, $true) }
             $null = $dejaEcrits.Add($cle)
             if ($chrono.ElapsedMilliseconds - $dernier -ge 100 -or $i -eq $nb) {
@@ -1909,6 +1913,9 @@ function Get-PackActif {
         $e = Get-EtatPack $p $couches
         if ($e -ne 'absent') { return @{ Pack = $p; Etat = $e } }
     }
+    # Pack composé par le joueur (page Composer)
+    $r = @($couches | Where-Object { $_.Etat.type -eq 'recette' }) | Select-Object -Last 1
+    if ($r) { return @{ Pack = [pscustomobject]@{ nom = [string]$r.Etat.nom }; Etat = 'ajour' } }
     return @{ Pack = $null; Etat = 'aucun' }
 }
 
@@ -2195,6 +2202,435 @@ function Complete-ConnexionDiscord([string]$Jeton) {
     if ($nb -gt 0) {
         $null = Show-Alerte "Bienvenue $((Get-SessionDiscord).Nom) !" $(if ($nb -eq 1) { 'Ton pack perso est disponible dans la liste des packs.' } else { "Tes $nb packs perso sont disponibles dans la liste des packs." })
     }
+}
+
+# ---------------------------------------------------------------- Composer son pack (2.0)
+# Catalogue de mods : packs.json, clé « catalogue » = { id 'el-…', nom, categorie, description, taille '1,8 Go',
+# version, impact ''|leger|moyen|lourd, image, incompatibles ['el-…'] }. Le lien Google Drive d'un mod vient du
+# serveur (carte « liens », membres connectés seulement), sous son id, comme pour mes packs.
+# Recette = pack composé par le joueur : une liste d'ids de mods. Un de mes packs peut lister ses mods
+# (champ optionnel « elements ») : le joueur part alors de ce pack et retire ce qu'il ne veut pas.
+# Sans « elements », un pack s'installe en entier comme avant.
+# Les recettes sont enregistrées sur ce PC (%APPDATA%\InstallateurPacksGFX\packs-composes.json), privées pour l'instant.
+
+$Script:FichierRecettes = Join-Path $Script:DossierParam 'packs-composes.json'
+# Perte de FPS estimée par mod selon son impact, en % (cumulée : 2 mods « moyen » = 1 - 0,95 x 0,95)
+$Script:PerteImpact = @{ leger = 2.0; moyen = 5.0; lourd = 10.0 }
+$Script:LibellesImpactMod = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd' }
+# Route Communauté du serveur pour publier un pack composé (voir serveur/GUIDE.md)
+$Script:RoutePublierRecette = '/communaute/packs'
+
+function Get-CatalogueMods {
+    if (-not $Script:Config) { return @() }
+    return @($Script:Config.catalogue | Where-Object { $_ -and [string]$_.id })
+}
+
+function Get-ModCatalogue([string]$Id) {
+    if (-not $Id) { return $null }
+    foreach ($m in (Get-CatalogueMods)) { if ([string]$m.id -eq $Id) { return $m } }
+    return $null
+}
+
+function Get-NomMod([string]$Id) {
+    $m = Get-ModCatalogue $Id
+    if ($m -and $m.nom) { return [string]$m.nom }
+    return $Id
+}
+
+function Get-CategoriesMods {
+    # Catégories dans l'ordre du catalogue, mods triés par nom dans chacune
+    $groupes = [ordered]@{}
+    foreach ($m in (Get-CatalogueMods)) {
+        $c = ([string]$m.categorie).Trim(); if (-not $c) { $c = 'Autres' }
+        if (-not $groupes.Contains($c)) { $groupes[$c] = New-Object Collections.Generic.List[object] }
+        $groupes[$c].Add($m)
+    }
+    $res = New-Object Collections.Generic.List[object]
+    foreach ($k in $groupes.Keys) { $res.Add([pscustomobject]@{ Nom = $k; Mods = @($groupes[$k] | Sort-Object { [string]$_.nom }) }) }
+    return $res.ToArray()
+}
+
+function ConvertFrom-TailleTexte([string]$Texte) {
+    # « 1,8 Go », « 650 Mo », « 1.2 GB », « 900 Ko » -> octets (0 si illisible)
+    if ($Texte -notmatch '^\s*([0-9]+(?:[.,][0-9]+)?)\s*([kKmMgGtT]?)[oObB]?\s*$') { return 0.0 }
+    $n = [double]::Parse($Matches[1].Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+    switch ($Matches[2].ToUpper()) {
+        'K' { return $n * 1KB }
+        'M' { return $n * 1MB }
+        'G' { return $n * 1GB }
+        'T' { return $n * 1TB }
+    }
+    return $n
+}
+
+function Test-ModsIncompatibles([string]$A, [string]$B) {
+    # Dans les deux sens : il suffit qu'un des deux mods cite l'autre
+    if (-not $A -or -not $B -or $A -eq $B) { return $false }
+    $ma = Get-ModCatalogue $A; $mb = Get-ModCatalogue $B
+    return [bool]((@($ma.incompatibles) -contains $B) -or (@($mb.incompatibles) -contains $A))
+}
+
+function Get-ConflitsMod([string]$Id, [string[]]$Selection) {
+    # Mods déjà cochés qui empêchent de cocher $Id
+    return @($Selection | Where-Object { $_ -and (Test-ModsIncompatibles $Id $_) })
+}
+
+function Get-ConflitsSelection([string[]]$Selection) {
+    # Paires incompatibles dans une sélection (ex. pack enregistré avant un changement du catalogue)
+    $res = New-Object Collections.Generic.List[object]
+    $l = @($Selection | Where-Object { $_ } | Select-Object -Unique)
+    for ($i = 0; $i -lt $l.Count; $i++) {
+        for ($j = $i + 1; $j -lt $l.Count; $j++) {
+            if (Test-ModsIncompatibles $l[$i] $l[$j]) { $res.Add([pscustomobject]@{ A = $l[$i]; B = $l[$j] }) }
+        }
+    }
+    return $res.ToArray()
+}
+
+function Get-MessageConflit([string]$Id, [string[]]$Conflits) {
+    $noms = @($Conflits | ForEach-Object { '« ' + (Get-NomMod $_) + ' »' }) -join ', '
+    $nom = Get-NomMod $Id
+    $lequel = if (@($Conflits).Count -gt 1) { 'ces mods' } else { 'ce mod' }
+    return "« $nom » ne peut pas aller avec $noms : ils modifient la même chose et se gênent en jeu. Décoche d'abord $lequel si tu préfères « $nom »."
+}
+
+function Add-ModSelection([string[]]$Selection, [string]$Id) {
+    # Coche un mod. Refusé s'il est incompatible avec un mod déjà coché : la sélection ne change pas
+    $sel = @($Selection | Where-Object { $_ })
+    if ($sel -contains $Id) { return [pscustomobject]@{ Ok = $true; Selection = $sel; Conflits = @(); Message = '' } }
+    if (-not (Get-ModCatalogue $Id)) { return [pscustomobject]@{ Ok = $false; Selection = $sel; Conflits = @(); Message = 'Ce mod n''est plus dans le catalogue.' } }
+    $conflits = @(Get-ConflitsMod $Id $sel)
+    if ($conflits.Count -gt 0) {
+        return [pscustomobject]@{ Ok = $false; Selection = $sel; Conflits = $conflits; Message = (Get-MessageConflit $Id $conflits) }
+    }
+    return [pscustomobject]@{ Ok = $true; Selection = @($sel + $Id); Conflits = @(); Message = '' }
+}
+
+function Remove-ModSelection([string[]]$Selection, [string]$Id) {
+    return @($Selection | Where-Object { $_ -and $_ -ne $Id })
+}
+
+function Get-ResumeSelection([string[]]$Selection) {
+    # Ce qu'affiche « Mon pack » en direct : mods, taille totale, estimation FPS, conflits
+    $mods = New-Object Collections.Generic.List[object]
+    $manquants = New-Object Collections.Generic.List[string]
+    $octets = 0.0; $reste = 1.0
+    foreach ($id in @($Selection | Where-Object { $_ } | Select-Object -Unique)) {
+        $m = Get-ModCatalogue $id
+        if (-not $m) { $manquants.Add($id); continue }
+        $mods.Add($m)
+        $octets += ConvertFrom-TailleTexte ([string]$m.taille)
+        $p = $Script:PerteImpact[[string]$m.impact]
+        if ($p) { $reste *= (1 - $p / 100) }
+    }
+    $perte = [int][Math]::Round((1 - $reste) * 100)
+    $niveau = if ($mods.Count -eq 0) { '' } elseif ($perte -lt 5) { 'leger' } elseif ($perte -lt 15) { 'moyen' } else { 'lourd' }
+    $texte = if ($mods.Count -eq 0) { 'Coche des mods pour voir l''impact sur tes FPS.' }
+             elseif ($perte -eq 0) { 'Impact sur les FPS non indiqué pour ces mods.' }
+             else { "Environ -$perte % de FPS par rapport au jeu sans mod (estimation)." }
+    return [pscustomobject]@{
+        Mods = $mods.ToArray(); Manquants = $manquants.ToArray(); Octets = $octets
+        Taille = $(if ($octets -gt 0) { Format-Taille $octets } else { '' })
+        PerteFps = $perte; Niveau = $niveau; TexteFps = $texte
+        Conflits = @(Get-ConflitsSelection $Selection)
+    }
+}
+
+# ---- Partir d'un de mes packs
+
+function Get-ElementsPack($Pack) {
+    # Mods d'un de mes packs (champ optionnel « elements ») ; vide si le pack n'est pas encore découpé en mods
+    if (-not $Pack) { return @() }
+    return @($Pack.elements | Where-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { Get-ModCatalogue $_ } | Select-Object -Unique)
+}
+
+function Get-PacksAvecMods {
+    return @(@($Script:PacksPublics) + @($Script:PacksPerso) | Where-Object { $_ -and @(Get-ElementsPack $_).Count -gt 0 })
+}
+
+function New-Recette([string]$Nom, [string[]]$Elements, [string]$Base = '') {
+    return [pscustomobject][ordered]@{
+        id       = 'rc-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+        nom      = $Nom
+        elements = @($Elements | Where-Object { $_ } | Select-Object -Unique)
+        base     = $Base
+        creee    = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+        modifiee = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+        publiee  = $false
+    }
+}
+
+function New-RecetteDepuisPack($Pack) {
+    $el = @(Get-ElementsPack $Pack)
+    if ($el.Count -eq 0) { throw "« $($Pack.nom) » n'est pas encore découpé en mods : compose ton pack à partir du catalogue." }
+    $base = if ($Pack.id) { [string]$Pack.id } else { [string]$Pack.nom }
+    return New-Recette "$($Pack.nom) perso" $el $base
+}
+
+# ---- Packs composés enregistrés sur ce PC
+
+function ConvertTo-Recette($Objet) {
+    return [pscustomobject][ordered]@{
+        id       = [string]$Objet.id
+        nom      = [string]$Objet.nom
+        elements = @($Objet.elements | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        base     = [string]$Objet.base
+        creee    = [string]$Objet.creee
+        modifiee = [string]$Objet.modifiee
+        publiee  = [bool]$Objet.publiee
+    }
+}
+
+function Get-MesRecettes {
+    if (-not [IO.File]::Exists($Script:FichierRecettes)) { return @() }
+    try { $d = [IO.File]::ReadAllText($Script:FichierRecettes, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return @() }
+    return @($d | Where-Object { $_ -and $_.id } | ForEach-Object { ConvertTo-Recette $_ })
+}
+
+function Get-Recette([string]$Id) {
+    foreach ($r in (Get-MesRecettes)) { if ($r.id -eq $Id) { return $r } }
+    return $null
+}
+
+function Save-MesRecettes($Liste) {
+    [IO.Directory]::CreateDirectory($Script:DossierParam) | Out-Null
+    $json = ConvertTo-Json -InputObject @($Liste) -Depth 5
+    [IO.File]::WriteAllText($Script:FichierRecettes, $json, (New-Object Text.UTF8Encoding $false))
+}
+
+function Save-Recette($Recette) {
+    # Ajoute ou remplace (même id). Refuse un pack vide, sans nom ou avec des mods incompatibles
+    $r = ConvertTo-Recette $Recette
+    $r.nom = $r.nom.Trim()
+    if (-not $r.nom) { throw 'Donne un nom à ton pack.' }
+    if ($r.nom.Length -gt 60) { throw 'Le nom est trop long (60 caractères au plus).' }
+    if ($r.elements.Count -eq 0) { throw 'Coche au moins un mod.' }
+    $c = @((Get-ConflitsSelection $r.elements))
+    if ($c.Count -gt 0) { throw (Get-MessageConflit $c[0].B @($c[0].A)) }
+    if (-not $r.id) { $r.id = (New-Recette 'x' @()).id }
+    if (-not $r.creee) { $r.creee = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss' }
+    $r.modifiee = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'
+    $liste = @(Get-MesRecettes | Where-Object { $_.id -ne $r.id }) + $r
+    Save-MesRecettes $liste
+    return $r
+}
+
+function Remove-Recette([string]$Id) {
+    $avant = @(Get-MesRecettes)
+    $apres = @($avant | Where-Object { $_.id -ne $Id })
+    if ($apres.Count -eq $avant.Count) { return $false }
+    Save-MesRecettes $apres
+    return $true
+}
+
+# ---- Publication (Communauté). Pas encore proposée dans l'interface : les packs composés restent privés.
+
+function Get-CorpsPublication($Recette) {
+    # Seulement ce qui est utile aux autres joueurs : pas de chemin du PC, pas de lien Drive
+    return [ordered]@{
+        nom      = [string]$Recette.nom
+        elements = @($Recette.elements | ForEach-Object { [string]$_ })
+        base     = [string]$Recette.base
+    }
+}
+
+function Publish-Recette($Recette) {
+    # Appellera la route Communauté du serveur (documentée dans serveur/GUIDE.md). Renvoie @{ Statut; Donnees }
+    if (-not $Script:Config.serveur) { throw 'Le serveur 7734 n''est pas configuré.' }
+    if (-not (Get-SessionDiscord)) { throw 'Connecte-toi avec Discord pour publier ton pack.' }
+    $c = @((Get-ConflitsSelection $Recette.elements))
+    if ($c.Count -gt 0) { throw 'Ton pack contient des mods incompatibles : corrige-le avant de le publier.' }
+    $r = Invoke-ServeurRequete 'POST' $Script:RoutePublierRecette (Get-CorpsPublication $Recette)
+    if ($r.Statut -ge 200 -and $r.Statut -lt 300) {
+        $Recette.publiee = $true
+        $null = Save-Recette $Recette
+    }
+    return $r
+}
+
+# ---- Installation d'un pack composé : chaque mod est téléchargé (avec reprise), puis tout est installé
+# en une seule couche, avec le même plan que mes packs. « Annuler la dernière installation » le retire d'un coup.
+
+function Get-LienMod([string]$Id) {
+    $l = $Script:DerniersLiens
+    if (-not $l -or -not $Id) { return $null }
+    if ($l -is [Collections.IDictionary]) { return [string]$l[$Id] }
+    if ($l.PSObject.Properties[$Id]) { return [string]$l.$Id }
+    return $null
+}
+
+function Get-NomTelechargementMod($Mod) {
+    $n = Get-NomTelechargement ([pscustomobject]@{ lien = (Get-LienMod ([string]$Mod.id)); version = [string]$Mod.version })
+    if ($n) { return 'mod_' + $n }
+    return $null
+}
+
+function Get-SignatureMods([string[]]$Ids) {
+    # "id@version" triés : change si un mod est ajouté, retiré ou mis à jour dans le catalogue
+    return @($Ids | Where-Object { $_ } | Select-Object -Unique | Sort-Object | ForEach-Object {
+        $m = Get-ModCatalogue $_
+        '{0}@{1}' -f $_, $(if ($m) { [string]$m.version } else { '' })
+    })
+}
+
+function Get-CoucheRecette($Recette, $Couches) {
+    return @($Couches | Where-Object { $_.Etat.type -eq 'recette' -and [string]$_.Etat.lien -eq [string]$Recette.id }) | Select-Object -Last 1
+}
+
+function Get-EtatRecette($Recette, $Couches) {
+    # 'absent' | 'ajour' | 'maj' (un mod a une nouvelle version) | 'modifie' (mods ajoutés ou retirés depuis l'installation)
+    $c = Get-CoucheRecette $Recette $Couches
+    if (-not $c) { return 'absent' }
+    $liste = @($Couches)
+    for ($j = [array]::IndexOf($liste, $c) + 1; $j -lt $liste.Count; $j++) { if ($liste[$j].Etat.type -eq 'vanilla') { return 'absent' } }
+    $installes = @($c.Etat.elements | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object)
+    $attendus = @(Get-SignatureMods $Recette.elements)
+    if (($installes -join ';') -eq ($attendus -join ';')) { return 'ajour' }
+    $idsInstalles = @($installes | ForEach-Object { ($_ -split '@')[0] }) -join ';'
+    $idsAttendus = @($attendus | ForEach-Object { ($_ -split '@')[0] }) -join ';'
+    if ($idsInstalles -eq $idsAttendus) { return 'maj' }
+    return 'modifie'
+}
+
+function Test-ModsInstallables($Recette) {
+    # Message d'erreur clair, ou $null si le pack peut être installé
+    $r = Get-ResumeSelection $Recette.elements
+    if ($r.Mods.Count -eq 0) { return "« $($Recette.nom) » ne contient aucun mod." }
+    if ($r.Manquants.Count -gt 0) { return "$($r.Manquants.Count) mod(s) de « $($Recette.nom) » ne sont plus dans le catalogue. Ouvre ce pack dans Composer et enregistre-le à nouveau." }
+    if ($r.Conflits.Count -gt 0) { return (Get-MessageConflit $r.Conflits[0].B @($r.Conflits[0].A)) }
+    return $null
+}
+
+function Get-ModsSansLien($Recette) {
+    return @((Get-ResumeSelection $Recette.elements).Mods | Where-Object { -not (Get-LienMod ([string]$_.id)) })
+}
+
+function Install-Recette($Recette, [string]$FiveM) {
+    Assert-FiveMFerme
+    Assert-Ecriture $FiveM
+    Assert-CouchesModifiables $FiveM
+    $erreur = Test-ModsInstallables $Recette
+    if ($erreur) { throw $erreur }
+    $sansLien = @(Get-ModsSansLien $Recette)
+    if ($sansLien.Count -gt 0) {
+        throw ("Lien pas encore disponible pour : " + (@($sansLien | ForEach-Object { [string]$_.nom }) -join ', ') + ". Les mods sont réservés aux membres du serveur Discord 7734 connectés.")
+    }
+    $mods = @((Get-ResumeSelection $Recette.elements).Mods)
+    $gta = Find-CheminGta $FiveM
+    $temp = Join-Path $env:TEMP ('PackGFX_' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    [IO.Directory]::CreateDirectory($Script:DossierTelechargements) | Out-Null
+    $archives = New-Object Collections.Generic.List[object]
+    try {
+        $n = $mods.Count; $k = 0
+        foreach ($m in $mods) {
+            $k++
+            $fichier = Join-Path $Script:DossierTelechargements (Get-NomTelechargementMod $m)
+            Set-Progression 0 "Mod $k sur $n  ·  $($m.nom)"
+            if ([IO.File]::Exists($fichier)) {
+                # Déjà téléchargé en entier (installation précédente interrompue après le téléchargement)
+                Write-Journal "Mod $k sur $n : « $($m.nom) » déjà téléchargé."
+            } else {
+                if ([IO.File]::Exists("$fichier.part")) { Write-Journal "Mod $k sur $n : reprise du téléchargement de « $($m.nom) »…" }
+                else { Write-Journal "Mod $k sur $n : téléchargement de « $($m.nom) »…" }
+                Receive-FichierDrive (Get-LienMod ([string]$m.id)) $fichier
+            }
+            $archives.Add([pscustomobject]@{ Mod = $m; Archive = $fichier })
+        }
+        Install-RecetteDepuisArchives $Recette $archives.ToArray() $FiveM $gta $temp
+        # Installé : les archives des mods ne servent plus
+        foreach ($a in $archives) { try { [IO.File]::Delete($a.Archive) } catch { } }
+    } finally {
+        try { [IO.Directory]::Delete($temp, $true) } catch { }
+    }
+}
+
+function Install-RecetteDepuisArchives($Recette, $Archives, [string]$FiveM, [string]$Gta, [string]$Temp, [double]$Debut = 60) {
+    # Un plan par mod (chaque archive a sa propre racine FiveM), réunis dans une seule couche.
+    # Contrairement à un pack complet, un mod qui touche citizen ne remplace pas tout le dossier : fichier par fichier.
+    $sources = @{}
+    $fichiers = New-Object Collections.Generic.List[object]
+    $zips = New-Object Collections.Generic.List[object]
+    try {
+        $k = 0
+        foreach ($a in @($Archives)) {
+            $k++
+            $locales = @{}
+            if ((Get-TypeArchive $a.Archive) -eq 'zip') {
+                $z = [IO.Compression.ZipFile]::OpenRead($a.Archive)
+                $zips.Add($z)
+                foreach ($e in $z.Entries) { if ($e.Name -and -not (Test-FichierNote $e)) { $locales[$e.FullName.Replace('\', '/')] = $e } }
+            } else {
+                $d = Join-Path $Temp "mod$k"
+                Write-Journal "Extraction de « $($a.Mod.nom) »…"
+                Expand-Pack $a.Archive $d $Debut $Debut
+                $base = [IO.Path]::GetFullPath($d).TrimEnd('\')
+                foreach ($f in [IO.Directory]::GetFiles($base, '*', [IO.SearchOption]::AllDirectories)) {
+                    if (-not (Test-FichierNote $f)) { $locales[$f.Substring($base.Length + 1).Replace('\', '/')] = $f }
+                }
+            }
+            $plan = Get-PlanInstallation ([string[]]@($locales.Keys))
+            if ($plan.Fichiers.Count -eq 0) {
+                throw "Structure non reconnue pour le mod « $($a.Mod.nom) » : ni dossier « mods », « citizen » ou « plugins », ni dossier « GTA V »."
+            }
+            foreach ($ig in ($plan.Ignores | Select-Object -First 4)) { if ($ig) { Write-Journal "Ignoré dans « $($a.Mod.nom) » : $ig" } }
+            foreach ($f in $plan.Fichiers) {
+                $cle = "$k/" + $f.Source
+                $sources[$cle] = $locales[$f.Source]
+                $fichiers.Add([pscustomobject]@{ Source = $cle; Cible = $f.Cible; Rel = $f.Rel })
+            }
+        }
+
+        if (@($fichiers | Where-Object { $_.Cible -eq 'gta' }).Count -gt 0) {
+            if (-not $Gta) { throw "Un des mods contient des fichiers pour le dossier de GTA V, mais celui-ci est introuvable. Lancez FiveM une fois puis réessayez." }
+            Assert-Ecriture $Gta
+        }
+        Assert-Ecriture $FiveM
+        $total = 0L
+        foreach ($f in $fichiers) {
+            $s = $sources[$f.Source]
+            $total += $(if ($s -is [IO.Compression.ZipArchiveEntry]) { $s.Length } else { (New-Object IO.FileInfo($s)).Length })
+        }
+        Assert-EspaceLibre $FiveM ($total + 512MB) 'l''installation'
+
+        # Comme pour mes packs : l'installation précédente n'est retirée qu'une fois tout téléchargé
+        Set-Progression $Debut 'Retrait de l''installation précédente…'
+        if (-not (Test-BasePropre $FiveM)) {
+            Remove-ToutesCouches $FiveM
+            $null = New-CoucheNettoyage $FiveM $Gta
+        } else {
+            Remove-CouchesAuDessusBase $FiveM
+        }
+        $infos = @{ nom = [string]$Recette.nom; version = ''; type = 'recette'; lien = [string]$Recette.id; elements = @(Get-SignatureMods $Recette.elements) }
+        $plan = [pscustomobject]@{ Fichiers = $fichiers; Ignores = (New-Object Collections.Generic.HashSet[string]) }
+        Install-Plan $infos $plan $sources $true $FiveM $Gta $Debut
+    } finally {
+        foreach ($z in $zips) { $z.Dispose() }
+    }
+}
+
+function Uninstall-Recette($Recette, [string]$FiveM) {
+    # Retire le pack composé (fichiers d'avant remis en place). Les couches sont empilées :
+    # ce qui a été installé par-dessus (mise à jour, jeu vanilla) est retiré d'abord
+    Assert-FiveMFerme
+    Assert-CouchesModifiables $FiveM
+    $c = Get-CoucheRecette $Recette @(Get-Couches $FiveM)
+    if (-not $c) { return $false }
+    while ($true) {
+        $couches = @(Get-Couches $FiveM)
+        if ($couches.Count -eq 0) { break }
+        $haut = $couches[-1]
+        $null = Remove-DerniereCouche $FiveM
+        if ($haut.Dossier -eq $c.Dossier) { break }
+    }
+    return $true
+}
+
+function Get-NombreCouchesAuDessus($Recette, $Couches) {
+    $liste = @($Couches)
+    $c = Get-CoucheRecette $Recette $liste
+    if (-not $c) { return 0 }
+    return $liste.Count - 1 - [array]::IndexOf($liste, $c)
 }
 
 if ($ChargerSeulement) { return }
@@ -3206,6 +3642,88 @@ $Script:Xaml = @'
               <TextBlock x:Name="TxtAucuneActu" Text="Aucune actualité pour le moment." FontSize="13" Foreground="{StaticResource Texte2}" Margin="6,0,0,0"/>
             </StackPanel>
           </ScrollViewer>
+
+          <!-- Page : composer son pack (catalogue de mods, packs composés enregistrés sur ce PC) -->
+          <ScrollViewer x:Name="PageComposer" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
+              <TextBlock Text="Composer mon pack" Style="{StaticResource TitrePage}"/>
+              <TextBlock Text="Coche les mods que tu veux : la taille et l'impact sur tes FPS se calculent en direct." Style="{StaticResource SousTitrePage}"/>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="26"/>
+                  <ColumnDefinition Width="380"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Catalogue des mods, groupés par catégorie -->
+                <StackPanel>
+                  <StackPanel x:Name="ZonePartirPack">
+                    <TextBlock Text="Partir d'un de mes packs" Style="{StaticResource Rubrique}"/>
+                    <WrapPanel x:Name="ListePacksBase"/>
+                    <TextBlock x:Name="TxtPacksBase" FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="2,2,0,0" LineHeight="18"/>
+                  </StackPanel>
+                  <StackPanel x:Name="ListeModsCatalogue"/>
+                  <TextBlock x:Name="TxtCatalogueVide" Text="Le catalogue de mods arrive bientôt." FontSize="13" Foreground="{StaticResource Texte2}" Margin="2,34,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+
+                <!-- Mon pack : résumé en direct -->
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Mon pack" Style="{StaticResource Rubrique}"/>
+                  <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="18,16,18,14">
+                    <StackPanel>
+                      <TextBlock Text="Nom du pack" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,0,0,6"/>
+                      <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
+                        <TextBox x:Name="TxtNomRecette" MaxLength="60" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
+                      </Border>
+                      <Grid Margin="0,16,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                          <TextBlock Text="MODS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
+                          <TextBlock x:Name="TxtNbMods" Text="0" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                          <TextBlock Text="TAILLE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
+                          <TextBlock x:Name="TxtTailleRecette" Text="0 Mo" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                          <TextBlock Text="IMPACT FPS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
+                          <TextBlock x:Name="TxtNiveauFps" Text="Aucun" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                        </StackPanel>
+                      </Grid>
+                      <ProgressBar x:Name="BarreFps" Height="6" Maximum="30" Margin="0,12,0,6"/>
+                      <TextBlock x:Name="TxtFpsRecette" FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
+                      <Border x:Name="AlerteConflit" CornerRadius="10" Background="#26FF9F0A" BorderBrush="#66FF9F0A" BorderThickness="1" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
+                        <DockPanel>
+                          <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#FFB340" Margin="0,1,10,0"/>
+                          <TextBlock x:Name="TxtConflit" FontSize="12.5" Foreground="#FFD08A" TextWrapping="Wrap" LineHeight="18"/>
+                        </DockPanel>
+                      </Border>
+                      <TextBlock Text="Mods choisis" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,18,0,4"/>
+                      <StackPanel x:Name="ListeModsChoisis"/>
+                      <TextBlock x:Name="TxtAucunMod" Text="Aucun mod coché pour l'instant." FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
+                      <Grid Margin="0,18,0,0">
+                        <Button x:Name="BtnViderRecette" Style="{StaticResource Lien}" Content="Tout décocher" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-6,0,0,0"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                          <Button x:Name="BtnEnregistrerRecette" Style="{StaticResource Secondaire}" Content="Enregistrer"/>
+                          <Button x:Name="BtnInstallerRecette" Style="{StaticResource Pilule}" Content="Installer" Margin="8,0,0,0"/>
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock x:Name="TxtInfoRecette" FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Text="Tes packs composés" Style="{StaticResource Rubrique}"/>
+                  <Border CornerRadius="12" Style="{StaticResource Verre}">
+                    <StackPanel x:Name="ListeRecettes"/>
+                  </Border>
+                  <TextBlock Text="Enregistrés sur ce PC : toi seul les vois pour l'instant." FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="6,8,0,0"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </ScrollViewer>
         </Grid>
 
         <!-- Décor de Noël au premier plan (non cliquable) : visible même sur les grandes images -->
@@ -3584,7 +4102,7 @@ function Show-Alerte([string]$Titre, [string]$Message, [bool]$Question = $false,
 
 function Show-Page([string]$Nom) {
     $C = $Script:C
-    foreach ($p in 'PageAccueil', 'PageCatalogue', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
+    foreach ($p in 'PageAccueil', 'PageCatalogue', 'PageComposer', 'PagePack', 'PageImport', 'PageReglages', 'PageCache', 'PageSauvegardes', 'PageCommu') {
         $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' }
     }
     $C[$Nom].ScrollToTop()
@@ -3598,6 +4116,7 @@ function Show-Page([string]$Nom) {
         'PageCache'       { Update-PageCache }
         'PageSauvegardes' { Update-PageSauvegardes }
         'PageCommu'       { Update-PageCommu }
+        'PageComposer'    { Update-PageComposer }
     }
 }
 
@@ -3623,7 +4142,7 @@ function Update-Installe {
         $C.TxtInstalle.Text = 'Jeu vanilla'
         $C.TxtInstalleDate.Text = "Sans pack graphique  ·  depuis le $($couches[-1].Etat.date)"
     } else {
-        $packs = @($couches | Where-Object { $_.Etat.type -eq 'pack' })
+        $packs = @($couches | Where-Object { $_.Etat.type -eq 'pack' -or $_.Etat.type -eq 'recette' })
         $majs = @($couches | Where-Object { $_.Etat.type -eq 'maj' })
         $propre = @($couches | Where-Object { $_.Etat.type -eq 'nettoyage' }).Count -gt 0
         $base = if ($packs.Count -gt 0) { $e = $packs[-1].Etat; if ($e.version) { "$($e.nom) $($e.version)" } else { $e.nom } }
@@ -4209,7 +4728,7 @@ function Update-PageSauvegardes {
     } else {
         for ($i = $couches.Count - 1; $i -ge 0; $i--) {
             $e = $couches[$i].Etat
-            $type = switch ($e.type) { 'maj' { 'Mise à jour' } 'nettoyage' { 'Mis de côté (installation propre)' } 'vanilla' { 'Jeu vanilla (graphismes mis de côté)' } default { 'Pack' } }
+            $type = switch ($e.type) { 'maj' { 'Mise à jour' } 'nettoyage' { 'Mis de côté (installation propre)' } 'vanilla' { 'Jeu vanilla (graphismes mis de côté)' } 'recette' { 'Pack composé' } default { 'Pack' } }
             $nb = @($e.ajoutes | Where-Object { $_ }).Count + @($e.remplaces | Where-Object { $_ }).Count
             $titre = if ($e.version) { "$($e.nom) $($e.version)" } else { [string]$e.nom }
             $badge = $null
@@ -4312,6 +4831,8 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         foreach ($p in 'PageReglages', 'PageCache', 'PageSauvegardes') {
             if ($C[$p].Visibility -eq 'Visible') { Show-Page $p }
         }
+        # Composer : état « Installé » des packs composés (sans remonter en haut de la page)
+        if ($C.PageComposer.Visibility -eq 'Visible') { Update-PageComposer }
     }
 }
 
@@ -4972,6 +5493,375 @@ function Update-PageCommu {
     Update-BadgeCommu
 }
 
+# ---- Composer mon pack : catalogue de mods à cocher, résumé en direct, packs composés enregistrés sur ce PC
+
+$Script:CouleursImpact = @{ leger = '#30D158'; moyen = '#FF9F0A'; lourd = '#FF453A' }
+
+function Reset-Composition {
+    # Pack en cours de composition : Id = pack composé ouvert pour être modifié ($null = nouveau)
+    $Script:Composition = @{ Id = $null; Nom = ''; Selection = @(); Base = '' }
+    $Script:MessageConflit = ''
+    if ($Script:C -and $Script:C.TxtNomRecette) { $Script:C.TxtNomRecette.Text = '' }
+}
+
+function New-ImageMod($Mod) {
+    $b = New-Object Windows.Controls.Border
+    $b.Width = 128; $b.Height = 76
+    $b.CornerRadius = New-Object Windows.CornerRadius(10)
+    $b.VerticalAlignment = 'Top'
+    $ch = if ($Mod.image) { Get-ImageApercu ([string]$Mod.image) } else { $null }
+    $img = if ($ch) { New-ImageBrush $ch 256 } else { $null }
+    if ($img) { $b.Background = $img; return $b }
+    $b.Background = New-PinceauFige '#3A3A3C'
+    $ic = New-Object Windows.Controls.TextBlock
+    $ic.Text = [string][char]0xE7C3
+    $ic.FontFamily = $Script:Fenetre.FindResource('Icones')
+    $ic.FontSize = 22; $ic.Foreground = New-PinceauFige '#636366'
+    $ic.HorizontalAlignment = 'Center'; $ic.VerticalAlignment = 'Center'
+    $b.Child = $ic
+    return $b
+}
+
+function Get-MetaMod($Mod) {
+    $m = @()
+    if ($Mod.taille) { $m += [string]$Mod.taille }
+    if ($Script:LibellesImpactMod.ContainsKey([string]$Mod.impact)) { $m += 'FPS : ' + $Script:LibellesImpactMod[[string]$Mod.impact] }
+    if ($Mod.version) { $m += "Version $($Mod.version)" }
+    return $m -join '  ·  '
+}
+
+function New-CarteMod($Mod, [bool]$Coche, $Bloquants) {
+    $bloque = -not $Coche -and @($Bloquants).Count -gt 0
+    $carte = New-Object Windows.Controls.Border
+    $carte.Style = $Script:Fenetre.FindResource('Verre')
+    $carte.CornerRadius = New-Object Windows.CornerRadius(14)
+    $carte.Padding = New-Object Windows.Thickness(12)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 10)
+    $carte.Cursor = 'Hand'
+    $carte.Tag = [string]$Mod.id
+    if ($Coche) {
+        $carte.BorderThickness = New-Object Windows.Thickness(1.5)
+        $carte.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Accent')
+    }
+    if ($bloque) { $carte.Opacity = 0.6 }
+
+    $g = New-Object Windows.Controls.Grid
+    foreach ($l in 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $l; $g.ColumnDefinitions.Add($cd) }
+    $null = $g.Children.Add((New-ImageMod $Mod))
+
+    $sp = New-Object Windows.Controls.StackPanel
+    $sp.Margin = New-Object Windows.Thickness(14, 0, 12, 0)
+    $sp.VerticalAlignment = 'Center'
+    [Windows.Controls.Grid]::SetColumn($sp, 1)
+    $null = $sp.Children.Add((New-Texte ([string]$Mod.nom) 15 'SemiBold'))
+    $meta = New-Object Windows.Controls.TextBlock
+    $meta.FontSize = 12; $meta.Margin = New-Object Windows.Thickness(0, 2, 0, 0)
+    $meta.Foreground = New-PinceauFige '#98989F'
+    $meta.Text = Get-MetaMod $Mod
+    $couleur = $Script:CouleursImpact[[string]$Mod.impact]
+    if ($couleur) {
+        # Pastille de couleur de l'impact FPS devant la ligne
+        $meta.Inlines.Clear()
+        $point = New-Object Windows.Documents.Run('● ')
+        $point.Foreground = New-PinceauFige $couleur
+        $meta.Inlines.Add($point)
+        $meta.Inlines.Add((New-Object Windows.Documents.Run((Get-MetaMod $Mod))))
+    }
+    $null = $sp.Children.Add($meta)
+    if ($Mod.description) {
+        $d = New-Object Windows.Controls.TextBlock
+        $d.Text = [string]$Mod.description
+        $d.FontSize = 12.5; $d.TextWrapping = 'Wrap'; $d.LineHeight = 18; $d.MaxHeight = 38; $d.TextTrimming = 'WordEllipsis'
+        $d.Foreground = New-PinceauFige '#C7C7CC'
+        $d.Margin = New-Object Windows.Thickness(0, 5, 0, 0)
+        $null = $sp.Children.Add($d)
+    }
+    if ($bloque) {
+        $noms = @($Bloquants | ForEach-Object { '« ' + (Get-NomMod $_) + ' »' }) -join ', '
+        $t = New-Texte "Incompatible avec $noms" 12 'SemiBold' '#FFB340'
+        $t.Margin = New-Object Windows.Thickness(0, 5, 0, 0)
+        $null = $sp.Children.Add($t)
+    }
+    $null = $g.Children.Add($sp)
+
+    $inter = New-Interrupteur $Coche
+    $inter.IsHitTestVisible = $false   # toute la carte se clique
+    $inter.VerticalAlignment = 'Center'
+    [Windows.Controls.Grid]::SetColumn($inter, 2)
+    $null = $g.Children.Add($inter)
+    $carte.Child = $g
+    $carte.Add_MouseLeftButtonUp({ param($s, $e) Switch-ModComposition ([string]$s.Tag) })
+    return $carte
+}
+
+function Switch-ModComposition([string]$Id) {
+    $sel = @($Script:Composition.Selection)
+    if ($sel -contains $Id) {
+        $Script:Composition.Selection = @(Remove-ModSelection $sel $Id)
+        $Script:MessageConflit = ''
+        Update-PageComposer
+        return
+    }
+    $r = Add-ModSelection $sel $Id
+    if (-not $r.Ok) {
+        # Deux mods incompatibles ne peuvent pas être cochés ensemble : rien ne change, on explique pourquoi
+        $Script:MessageConflit = $r.Message
+        Update-PageComposer
+        $null = Show-Alerte 'Ces mods ne vont pas ensemble' $r.Message
+        return
+    }
+    $Script:Composition.Selection = @($r.Selection)
+    $Script:MessageConflit = ''
+    Update-PageComposer
+}
+
+function Update-PageComposer {
+    $C = $Script:C
+    if (-not $C.PageComposer) { return }
+    if (-not $Script:Composition) { Reset-Composition }
+    $sel = @($Script:Composition.Selection)
+
+    # Partir d'un de mes packs (ceux qui listent leurs mods)
+    $C.ListePacksBase.Children.Clear()
+    $bases = @(Get-PacksAvecMods)
+    foreach ($p in $bases) {
+        $b = New-Object Windows.Controls.Button
+        $b.Style = $Script:Fenetre.FindResource('Secondaire')
+        $b.Content = "$((Split-NomPack ([string]$p.nom)).Nom)  ·  $(@(Get-ElementsPack $p).Count) mods"
+        $b.Margin = New-Object Windows.Thickness(0, 0, 8, 8)
+        $b.Tag = $p
+        $b.Add_Click({ param($s, $e) Open-RecetteDepuisPack $s.Tag })
+        $null = $C.ListePacksBase.Children.Add($b)
+    }
+    $C.TxtPacksBase.Text = if ($bases.Count) { 'Le pack s''ouvre avec tous ses mods cochés : décoche ce que tu ne veux pas.' }
+                           else { 'Mes packs ne sont pas encore découpés en mods : compose le tien à partir du catalogue.' }
+
+    # Catalogue
+    $C.ListeModsCatalogue.Children.Clear()
+    $groupes = @(Get-CategoriesMods)
+    foreach ($gr in $groupes) {
+        $t = New-Object Windows.Controls.TextBlock
+        $t.Style = $Script:Fenetre.FindResource('Rubrique')
+        $t.Text = $gr.Nom
+        $null = $C.ListeModsCatalogue.Children.Add($t)
+        foreach ($m in $gr.Mods) {
+            $coche = $sel -contains [string]$m.id
+            $bloquants = if ($coche) { @() } else { @(Get-ConflitsMod ([string]$m.id) $sel) }
+            $null = $C.ListeModsCatalogue.Children.Add((New-CarteMod $m $coche $bloquants))
+        }
+    }
+    $C.TxtCatalogueVide.Visibility = if ($groupes.Count) { 'Collapsed' } else { 'Visible' }
+    Update-ResumeComposer
+    Update-ListeRecettes
+}
+
+function Update-ResumeComposer {
+    $C = $Script:C
+    $sel = @($Script:Composition.Selection)
+    $r = Get-ResumeSelection $sel
+    if ($C.TxtNomRecette.Text -ne [string]$Script:Composition.Nom) { $C.TxtNomRecette.Text = [string]$Script:Composition.Nom }
+    $C.TxtNbMods.Text = [string]$r.Mods.Count
+    $C.TxtTailleRecette.Text = if ($r.Taille) { $r.Taille } else { '0 Mo' }
+    $C.TxtNiveauFps.Text = if ($r.Niveau) { $Script:LibellesImpactMod[$r.Niveau] } else { 'Aucun' }
+    $couleur = if ($r.Niveau) { $Script:CouleursImpact[$r.Niveau] } else { '#F5F5F7' }
+    $C.TxtNiveauFps.Foreground = New-PinceauFige $couleur
+    $C.BarreFps.Value = [Math]::Min(30, $r.PerteFps)
+    $C.BarreFps.Foreground = New-PinceauFige $(if ($r.Niveau) { $couleur } else { '#3A3A3C' })
+    $C.TxtFpsRecette.Text = $r.TexteFps
+
+    # Message de conflit : dernier mod refusé, ou pack enregistré devenu incompatible
+    $msg = $Script:MessageConflit
+    if (-not $msg -and $r.Conflits.Count -gt 0) { $msg = Get-MessageConflit $r.Conflits[0].B @($r.Conflits[0].A) }
+    if (-not $msg -and $r.Manquants.Count -gt 0) { $msg = "$($r.Manquants.Count) mod(s) de ce pack ne sont plus dans le catalogue : ils seront retirés à l'enregistrement." }
+    $C.TxtConflit.Text = $msg
+    $C.AlerteConflit.Visibility = if ($msg) { 'Visible' } else { 'Collapsed' }
+
+    $C.ListeModsChoisis.Children.Clear()
+    foreach ($m in $r.Mods) {
+        $btn = New-Object Windows.Controls.Button
+        $btn.Style = $Script:Fenetre.FindResource('Lien')
+        $btn.Content = 'Retirer'; $btn.FontSize = 12
+        $btn.Tag = [string]$m.id
+        $btn.Add_Click({ param($s, $e) Switch-ModComposition ([string]$s.Tag) })
+        $ligne = New-Ligne ([string]$m.nom) (Get-MetaMod $m) $btn
+        $ligne.Margin = New-Object Windows.Thickness(0, 4, -6, 4)
+        $null = $C.ListeModsChoisis.Children.Add($ligne)
+    }
+    $C.TxtAucunMod.Visibility = if ($r.Mods.Count) { 'Collapsed' } else { 'Visible' }
+    $C.BtnViderRecette.IsEnabled = $sel.Count -gt 0
+    $C.BtnEnregistrerRecette.IsEnabled = $r.Mods.Count -gt 0 -and $r.Conflits.Count -eq 0
+    $C.BtnInstallerRecette.IsEnabled = $r.Mods.Count -gt 0 -and $r.Conflits.Count -eq 0
+
+    $infos = @()
+    if ($Script:Composition.Id) { $infos += "Modification d'un pack enregistré." }
+    if ($Script:Composition.Base) {
+        $bp = @(Get-PacksAvecMods | Where-Object { [string]$_.id -eq $Script:Composition.Base -or [string]$_.nom -eq $Script:Composition.Base }) | Select-Object -First 1
+        if ($bp) { $infos += "Basé sur « $((Split-NomPack ([string]$bp.nom)).Nom) »." }
+    }
+    $C.TxtInfoRecette.Text = $infos -join ' '
+    $C.TxtInfoRecette.Visibility = if ($infos.Count) { 'Visible' } else { 'Collapsed' }
+}
+
+function Open-RecetteDepuisPack($Pack) {
+    try { $r = New-RecetteDepuisPack $Pack } catch { $null = Show-Alerte 'Pack indisponible' $_.Exception.Message; return }
+    if (@($Script:Composition.Selection).Count -gt 0 -and
+        -not (Show-Alerte "Partir de « $($Pack.nom) » ?" 'Les mods cochés en ce moment seront remplacés par ceux de ce pack.' $true 'Continuer')) { return }
+    $Script:Composition = @{ Id = $null; Nom = [string]$r.nom; Selection = @($r.elements); Base = [string]$r.base }
+    $Script:MessageConflit = ''
+    Update-PageComposer
+}
+
+function Open-Recette([string]$Id) {
+    $r = Get-Recette $Id
+    if (-not $r) { return }
+    $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base }
+    $Script:MessageConflit = ''
+    Update-PageComposer
+    $Script:C.PageComposer.ScrollToTop()
+}
+
+function Save-Composition {
+    # Enregistre le pack en cours sur ce PC ; renvoie le pack enregistré ($null si refusé)
+    $C = $Script:C
+    $nom = $C.TxtNomRecette.Text.Trim()
+    if (-not $nom) { $null = Show-Alerte 'Il manque un nom' 'Donne un nom à ton pack avant de l''enregistrer.'; $C.TxtNomRecette.Focus(); return $null }
+    # Les mods retirés du catalogue depuis l'enregistrement sont enlevés
+    $el = @($Script:Composition.Selection | Where-Object { Get-ModCatalogue $_ })
+    $r = if ($Script:Composition.Id) { Get-Recette $Script:Composition.Id } else { $null }
+    if (-not $r) { $r = New-Recette $nom $el $Script:Composition.Base }
+    $r.nom = $nom; $r.elements = $el
+    try { $r = Save-Recette $r } catch { $null = Show-Alerte 'Pack non enregistré' $_.Exception.Message; return $null }
+    $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base }
+    $Script:MessageConflit = ''
+    Update-PageComposer
+    $C.TxtInfoRecette.Text = "« $($r.nom) » est enregistré sur ce PC."
+    $C.TxtInfoRecette.Visibility = 'Visible'
+    return $r
+}
+
+function Update-ListeRecettes {
+    $C = $Script:C
+    $C.ListeRecettes.Children.Clear()
+    $liste = @(Get-MesRecettes)
+    if ($liste.Count -eq 0) {
+        $null = $C.ListeRecettes.Children.Add((New-Ligne 'Aucun pack composé' 'Coche des mods puis « Enregistrer ».' $null))
+        return
+    }
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    $k = 0
+    foreach ($r in ($liste | Sort-Object modifiee -Descending)) {
+        if ($k -gt 0) { $null = $C.ListeRecettes.Children.Add((New-Separateur)) }
+        $k++
+        $res = Get-ResumeSelection $r.elements
+        $etat = Get-EtatRecette $r $couches
+        $sous = @("$($res.Mods.Count) mod$(if ($res.Mods.Count -gt 1) { 's' })")
+        if ($res.Taille) { $sous += $res.Taille }
+        if ($res.Niveau) { $sous += 'FPS : ' + $Script:LibellesImpactMod[$res.Niveau] }
+        switch ($etat) {
+            'ajour'   { $sous += 'Installé' }
+            'maj'     { $sous += 'Mise à jour dispo' }
+            'modifie' { $sous += 'Modifié depuis l''installation' }
+        }
+        $boutons = New-Object Windows.Controls.StackPanel
+        $boutons.Orientation = 'Horizontal'
+        $actions = New-Object Collections.Generic.List[object]
+        $actions.Add(@('Modifier', 'modifier'))
+        if ($etat -eq 'absent') { $actions.Add(@('Installer', 'installer')) }
+        elseif ($etat -eq 'ajour') { $actions.Add(@('Désinstaller', 'desinstaller')) }
+        else { $actions.Add(@('Réinstaller', 'installer')); $actions.Add(@('Désinstaller', 'desinstaller')) }
+        $actions.Add(@('Supprimer', 'supprimer'))
+        foreach ($a in $actions) {
+            $b = New-Object Windows.Controls.Button
+            $b.Style = $Script:Fenetre.FindResource('Lien')
+            $b.Content = $a[0]; $b.FontSize = 12
+            if ($a[1] -eq 'supprimer') { $b.Foreground = New-PinceauFige '#FF453A' }
+            $b.Tag = "$($a[1])|$($r.id)"
+            $b.Add_Click({ param($s, $e) $t = ([string]$s.Tag).Split('|'); Invoke-ActionRecette $t[0] $t[1] })
+            $null = $boutons.Children.Add($b)
+        }
+        # Nom et infos au-dessus, actions en dessous : la colonne est étroite
+        $bloc = New-Object Windows.Controls.StackPanel
+        $bloc.Margin = New-Object Windows.Thickness(16, 10, 10, 8)
+        $null = $bloc.Children.Add((New-Texte $r.nom 13 'SemiBold'))
+        $t2 = New-Texte ($sous -join '  ·  ') 12 'Normal' '#98989F'
+        $t2.Margin = New-Object Windows.Thickness(0, 2, 0, 2)
+        $null = $bloc.Children.Add($t2)
+        $boutons.Margin = New-Object Windows.Thickness(-6, 0, 0, 0)
+        $null = $bloc.Children.Add($boutons)
+        $null = $C.ListeRecettes.Children.Add($bloc)
+    }
+}
+
+function Invoke-ActionRecette([string]$Action, [string]$Id) {
+    $r = Get-Recette $Id
+    if (-not $r) { return }
+    switch ($Action) {
+        'modifier' { Open-Recette $Id }
+        'installer' { Start-InstallRecette $r }
+        'desinstaller' { Start-DesinstallRecette $r }
+        'supprimer' {
+            $installe = (Get-EtatRecette $r @(Get-Couches $Script:CheminFiveM)) -ne 'absent'
+            $msg = if ($installe) { 'Il disparaît de ce PC, mais reste installé dans le jeu. Pour retrouver tes graphismes d''avant, désinstalle-le d''abord.' } else { 'Il disparaît de ce PC. Les mods du catalogue restent disponibles.' }
+            if (-not (Show-Alerte "Supprimer « $($r.nom) » ?" $msg $true 'Supprimer')) { return }
+            $null = Remove-Recette $Id
+            if ($Script:Composition.Id -eq $Id) { $Script:Composition.Id = $null }
+            Update-PageComposer
+        }
+    }
+}
+
+function Start-InstallRecette($Recette) {
+    if (-not $Script:CheminFiveM) { $null = Show-Alerte 'FiveM introuvable' 'Indiquez le dossier FiveM.app depuis la page d''un pack.'; return }
+    $erreur = Test-ModsInstallables $Recette
+    if ($erreur) { $null = Show-Alerte 'Installation impossible' $erreur; return }
+    $sansLien = @(Get-ModsSansLien $Recette)
+    if ($sansLien.Count -gt 0) {
+        # Liens donnés seulement aux membres connectés : même parcours que pour mes packs
+        Request-AccesPack ([pscustomobject]@{ nom = [string]$sansLien[0].nom })
+        return
+    }
+    $res = Get-ResumeSelection $Recette.elements
+    $partiel = 0L
+    foreach ($m in $res.Mods) {
+        $f = Join-Path $Script:DossierTelechargements ((Get-NomTelechargementMod $m) + '.part')
+        if ([IO.File]::Exists($f)) { $partiel += (New-Object IO.FileInfo($f)).Length }
+    }
+    $msg = "$($res.Mods.Count) mod$(if ($res.Mods.Count -gt 1) { 's' })"
+    if ($res.Taille) { $msg += ", $($res.Taille) à télécharger" }
+    $msg += ". Installation propre : tes anciens mods, ReShade et ENB, ou le pack installé, sont mis de côté (pas supprimés). Tout reste restaurable depuis Backup."
+    if ($partiel -gt 0) { $msg += " Le téléchargement reprend là où il s'était arrêté ($(Format-Taille $partiel) déjà téléchargés)." }
+    if (-not (Show-Alerte "Installer « $($Recette.nom) » ?" $msg $true 'Installer')) { return }
+    if (-not $Script:Occupe) {
+        $Script:RecetteEnCours = $Recette
+        $Script:NomOperation = [string]$Recette.nom
+    }
+    $Script:JouerApres = $false
+    Invoke-Operation $Script:C.BtnInstallerRecette 'Installation…' {
+        Install-Recette $Script:RecetteEnCours $Script:CheminFiveM
+        Set-Progression 100 'Installé. Vous pouvez lancer FiveM.'
+        $texte = "« $($Script:RecetteEnCours.nom) » est installé. En cas de souci, passe par Backup ou « Désinstaller »."
+        if (Get-ExeFiveM) { $Script:JouerApres = Show-Alerte "C'est prêt" $texte $true 'Jouer' 'Plus tard' }
+        else { $null = Show-Alerte "C'est prêt" $texte }
+    }
+    if ($Script:JouerApres) { $Script:JouerApres = $false; Start-Jouer }
+}
+
+function Start-DesinstallRecette($Recette) {
+    if (-not $Script:CheminFiveM) { return }
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    $dessus = Get-NombreCouchesAuDessus $Recette $couches
+    $msg = 'Les fichiers d''avant ce pack sont remis en place. Le pack reste enregistré : tu pourras le réinstaller.'
+    if ($dessus -gt 0) { $msg = "Ce qui a été installé après ce pack ($dessus élément$(if ($dessus -gt 1) { 's' })) est aussi retiré. " + $msg }
+    if (-not (Show-Alerte "Désinstaller « $($Recette.nom) » ?" $msg $true 'Désinstaller')) { return }
+    if (-not $Script:Occupe) {
+        $Script:RecetteEnCours = $Recette
+        $Script:NomOperation = [string]$Recette.nom
+    }
+    Invoke-Operation $null 'Désinstallation…' {
+        if (Uninstall-Recette $Script:RecetteEnCours $Script:CheminFiveM) { Set-Progression 100 "« $($Script:RecetteEnCours.nom) » désinstallé." }
+    }
+}
+
 # ---- Installation d'un pack (bouton, ou pop-up de mise à jour au lancement)
 
 function Start-InstallPack([int]$Index, [bool]$DejaConfirme) {
@@ -5128,9 +6018,10 @@ function Get-ElementsCible([string]$Cible) {
         'installer' { return @($C.BtnInstaller) }
         'propre'    { return @($C.LignePropre) }
         'outil0'    { return @(& $outil 0) }
-        'outil12'   { return @((& $outil 1), (& $outil 2)) }
-        'outil3'    { return @(& $outil 3) }
-        'outil4'    { return @(& $outil 4) }
+        # Index 2 : « Composer », pas présenté dans le tutoriel
+        'outil12'   { return @((& $outil 1), (& $outil 3)) }
+        'outil3'    { return @(& $outil 4) }
+        'outil4'    { return @(& $outil 5) }
     }
     return @()
 }
@@ -5669,7 +6560,10 @@ function Start-Interface {
             'Racine', 'BtnAide', 'Tuto', 'TutoMasque', 'TutoHalo', 'TutoCarte', 'TutoLogo', 'TutoEtape', 'TutoTitre',
             'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant',
             'CarteJouer', 'BtnJouer', 'TxtJouer', 'TxtJouerSous', 'TxtArchives', 'TxtArchivesSous', 'BtnViderArchives',
-            'ZoneCommande', 'TxtCmdAmbiance', 'SegCmdStyle', 'SegCmdFps', 'TxtCmdMessage', 'TxtCmdInfo', 'BtnCommander'
+            'ZoneCommande', 'TxtCmdAmbiance', 'SegCmdStyle', 'SegCmdFps', 'TxtCmdMessage', 'TxtCmdInfo', 'BtnCommander',
+            'PageComposer', 'ZonePartirPack', 'ListePacksBase', 'TxtPacksBase', 'ListeModsCatalogue', 'TxtCatalogueVide', 'TxtNomRecette',
+            'TxtNbMods', 'TxtTailleRecette', 'TxtNiveauFps', 'BarreFps', 'TxtFpsRecette', 'AlerteConflit', 'TxtConflit', 'ListeModsChoisis',
+            'TxtAucunMod', 'BtnViderRecette', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
     $Script:UI = @{ Log = $C.TxtLog; Barre = $C.Barre; Statut = $C.TxtStatut; Eta = $C.TxtEta }
@@ -5783,6 +6677,7 @@ function Start-Interface {
     $Script:Outils = @(
         [pscustomobject]@{ Nom = 'Accueil';                 Icone = [string][char]0xE80F; Page = 'PageAccueil';     Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Packs';                   Icone = [string][char]0xE8F1; Page = 'PageCatalogue';   Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Composer';                Icone = [string][char]0xE71D; Page = 'PageComposer';    Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'QuantV';                  Icone = [string][char]0xE898; Page = 'PageImport';      Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Graphismes';              Icone = [string][char]0xE713; Page = 'PageReglages';    Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Cache';                   Icone = [string][char]0xE74D; Page = 'PageCache';       Badge = [Windows.Visibility]::Collapsed },
@@ -5979,6 +6874,13 @@ function Start-Interface {
     # ---- Jouer, commande de pack perso, packs gardés
     $C.BtnJouer.Add_Click({ Start-Jouer })
     $C.BtnCommander.Add_Click({ Send-Commande })
+
+    # ---- Composer mon pack
+    Reset-Composition
+    $C.TxtNomRecette.Add_TextChanged({ $Script:Composition.Nom = $Script:C.TxtNomRecette.Text })
+    $C.BtnViderRecette.Add_Click({ $Script:Composition.Selection = @(); $Script:MessageConflit = ''; Update-PageComposer })
+    $C.BtnEnregistrerRecette.Add_Click({ $null = Save-Composition })
+    $C.BtnInstallerRecette.Add_Click({ $r = Save-Composition; if ($r) { Start-InstallRecette $r } })
     $C.BtnViderArchives.Add_Click({
         $n = @(Get-ArchivesGardees).Count
         if ($n -eq 0) { return }
@@ -6081,6 +6983,8 @@ function Start-Interface {
 
     if ($Capture) {
         # Mode capture (vérification visuelle) : rend la fenêtre dans un PNG puis quitte
+        # Page Composer avec des mods déjà cochés (ids séparés par des virgules)
+        if ($CaptureMods) { $Script:Composition = @{ Id = $null; Nom = 'Mon pack'; Selection = @($CaptureMods -split ','); Base = '' } }
         if ($CapturePage -eq 'PageAccueil') { Select-Outil 'PageAccueil' }
         elseif ($CapturePage) { Select-Outil $CapturePage }
         if ($CapturePack -ge 0) { $C.ListePacks.SelectedIndex = $CapturePack }
