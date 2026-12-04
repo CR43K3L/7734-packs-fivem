@@ -221,6 +221,15 @@
                           "impact":  "leger"
                       },
                       {
+                          "nom":  "BeachV1",
+                          "categorie":  "Plage",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-beachv1",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-beachv1-image.jpg"
+                      },
+                      {
                           "nom":  "ANTRAX ROADS",
                           "categorie":  "Route",
                           "description":  "",
