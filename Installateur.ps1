@@ -623,7 +623,8 @@ function Expand-Pack([string]$Archive, [string]$Destination, [double]$Debut = 60
 }
 
 function Test-NomGta([string]$Nom) {
-    return $Nom -match '^(gta ?(5|v)|grand theft auto v( legacy)?)$'
+    # « GTA », « GTA V », « GTA5 », « Grand Theft Auto V », avec « Legacy » / « Enhanced » en option
+    return $Nom -match '^(gta( ?(5|v))?|grand theft auto v)( (legacy|enhanced))?$'
 }
 
 function Test-NomSon([string]$Nom) {
@@ -665,6 +666,8 @@ function Get-PlanInstallation([string[]]$Chemins) {
         if ($exclus -contains $p[-1].ToLower()) { continue }
         $gta = -1; $son = -1
         for ($i = 0; $i -lt $p.Count - 1 -and $i -le 5; $i++) {
+            # Dans mods / citizen / plugins, un sous-dossier « GTA » reste un fichier FiveM
+            if (($connus + 'fivem.app') -contains $p[$i].ToLower()) { break }
             if (Test-NomGta $p[$i]) { $gta = $i; break }
             if (Test-NomSon $p[$i]) { $son = $i; break }
         }
