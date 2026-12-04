@@ -85,16 +85,6 @@
                       "id":  "miami-bug-quantv"
                   },
                   {
-                      "nom":  "PACK OPTI REALISTE",
-                      "version":  "1.0",
-                      "taille":  "1,7 Go",
-                      "description":  "Pack optimisé pour les FPS : QuantV avec preset ReShade, routes, plages, terre et sang retravaillés. Ne touche pas au dossier de GTA V.",
-                      "image":  "images/opti.png",
-                      "dossier_gta":  false,
-                      "performance":  "leger",
-                      "id":  "pack-opti-realiste"
-                  },
-                  {
                       "nom":  "PACK WINTER #2",
                       "version":  "1.0",
                       "taille":  "3,3 Go",
@@ -106,18 +96,6 @@
                       "sortie":  "2026-12-25T02:58:00+01:00",
                       "performance":  "lourd",
                       "id":  "pack-winter-2"
-                  },
-                  {
-                      "nom":  "PACK CUSTOM ZEVOX",
-                      "version":  "1.0",
-                      "taille":  "604,9 Mo",
-                      "description":  "PACK OPTI DIAMOND LEGIT ",
-                      "image":  "",
-                      "avant":  "",
-                      "apres":  "",
-                      "dossier_gta":  false,
-                      "performance":  "leger",
-                      "id":  "pack-custom-zevox"
                   }
               ],
     "actus":  [
