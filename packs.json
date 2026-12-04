@@ -149,6 +149,69 @@
                       },
     "catalogue":  [
                       {
+                          "nom":  "AQUA",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-aqua",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-aqua-image.jpg",
+                          "impact":  "leger"
+                      },
+                      {
+                          "nom":  "Blanc",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-blanc",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-blanc-image.jpg"
+                      },
+                      {
+                          "nom":  "BLEU",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-bleu",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-bleu-image.jpg",
+                          "impact":  "leger"
+                      },
+                      {
+                          "nom":  "ROSE",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-rose",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-rose-image.jpg"
+                      },
+                      {
+                          "nom":  "ROUGE",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "impact":  "leger",
+                          "id":  "el-rouge",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-rouge-image.jpg"
+                      },
+                      {
+                          "nom":  "VERT",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-vert",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-vert-image.jpg",
+                          "impact":  "leger"
+                      },
+                      {
+                          "nom":  "VIOLET",
+                          "categorie":  "Lampadaires",
+                          "description":  "",
+                          "taille":  "",
+                          "id":  "el-violet",
+                          "image":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/el-violet-image.jpg",
+                          "impact":  "leger"
+                      },
+                      {
                           "nom":  "ANTRAX ROADS",
                           "categorie":  "Route",
                           "description":  "",
