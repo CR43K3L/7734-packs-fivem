@@ -93,6 +93,7 @@ function Set-Progression([double]$Pourcent, [string]$Texte, [string]$Eta = '') {
         $Script:UI.Barre.Value = [Math]::Max(0, [Math]::Min(100, $Pourcent))
         if ($Texte) { $Script:UI.Statut.Text = $Texte }
         if ($Script:UI.Eta) { $Script:UI.Eta.Text = $Eta }
+        if ($Script:C -and $Script:C.BtnArreter) { $Script:C.BtnArreter.Visibility = if ($Script:ArretPossible) { 'Visible' } else { 'Collapsed' } }
         Invoke-Rafraichir
     }
 }
@@ -420,6 +421,10 @@ function Remove-ToutesCouches([string]$FiveM) {
 
 # ---------------------------------------------------------------- Téléchargement
 
+function Assert-PasArret {
+    if ($Script:DemandeArret) { throw (New-Object OperationCanceledException('ARRET_DEMANDE')) }
+}
+
 function Receive-FichierDrive([string]$Lien, [string]$Destination) {
     # Téléchargement avec reprise : les octets reçus sont gardés dans "<Destination>.part".
     # Coupure réseau : nouvelle tentative automatique ; appli fermée : la prochaine installation reprend.
@@ -439,7 +444,7 @@ function Receive-FichierDrive([string]$Lien, [string]$Destination) {
             Write-Journal "Connexion interrompue ($($_.Exception.Message)). Reprise dans 3 s ($coupures/5)…"
             Set-Progression 0 "Connexion interrompue, reprise automatique…"
             $fin = (Get-Date).AddSeconds(3)
-            while ((Get-Date) -lt $fin) { Invoke-Rafraichir; Start-Sleep -Milliseconds 100 }
+            while ((Get-Date) -lt $fin) { Invoke-Rafraichir; Assert-PasArret; Start-Sleep -Milliseconds 100 }
         }
     }
     if ([IO.File]::Exists($Destination)) { [IO.File]::Delete($Destination) }
@@ -522,10 +527,12 @@ function Receive-MorceauDrive([string]$Id, [string]$Partiel) {
         $recu = 0L; $recuPrecedent = 0L; $vitesseLissee = 0.0
         $chrono = [Diagnostics.Stopwatch]::StartNew()
         $dernier = 0L
+        $Script:ArretPossible = $true
         try {
             while (($n = $entree.Read($tampon, 0, $tampon.Length)) -gt 0) {
                 $sortie.Write($tampon, 0, $n)
                 $recu += $n
+                Assert-PasArret
                 # Point d'accroche pour les tests : simule une coupure réseau
                 if ($Script:TestCoupureApres -and $recu -ge $Script:TestCoupureApres) {
                     $Script:TestCoupureApres = 0
@@ -548,6 +555,7 @@ function Receive-MorceauDrive([string]$Id, [string]$Partiel) {
                 }
             }
         } finally {
+            $Script:ArretPossible = $false
             $sortie.Close(); $entree.Close(); $resp.Close()
         }
         if ($total -gt 0 -and ($deja + $recu) -lt $total) {
@@ -2220,13 +2228,20 @@ function Complete-ConnexionDiscord([string]$Jeton) {
 # Les recettes sont enregistrées sur ce PC (%APPDATA%\InstallateurPacksGFX\packs-composes.json), privées pour l'instant.
 
 $Script:FichierRecettes = Join-Path $Script:DossierParam 'packs-composes.json'
+$Script:DossierImports = Join-Path $Script:DossierParam 'imports'
 # Perte de FPS estimée par mod selon son impact, en % (cumulée : 2 mods « moyen » = 1 - 0,95 x 0,95)
 $Script:PerteImpact = @{ leger = 2.0; moyen = 5.0; lourd = 10.0 }
 $Script:LibellesImpactMod = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd' }
 # Routes Communauté du serveur (voir serveur/GUIDE.md, « Communauté : packs des joueurs »)
 $Script:RouteMesPacks = '/mes-packs'
 $Script:RouteCommunaute = '/communaute'
-$Script:ComposerBientot = $true   # « Créer votre pack » : écran « Arrive bientôt » tant que la composition n'est pas ouverte
+# « Créer votre pack » : écran « Arrive bientôt » pour les joueurs tant que la composition n'est pas ouverte.
+# Sur le PC de l'admin (7734 Studio configuré avec la clé admin), le créateur est déjà visible pour le préparer.
+$Script:ComposerBientot = $true
+try {
+    $regStudio = Join-Path $env:APPDATA '7734Studio\reglages.json'
+    if ([IO.File]::Exists($regStudio) -and ([IO.File]::ReadAllText($regStudio) | ConvertFrom-Json).cle_admin) { $Script:ComposerBientot = $false }
+} catch { }
 $Script:NomMaxCommu = 40
 
 function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
@@ -2373,6 +2388,136 @@ function Get-ResumeSelection([string[]]$Selection) {
     }
 }
 
+# ---- Créer votre pack : une étape par catégorie, un seul mod par catégorie
+# Nom = catégorie du catalogue (7734 Studio). Import : le joueur peut aussi y mettre son propre fichier.
+$Script:EtapesCreateur = @(
+    [pscustomobject]@{ Nom = 'Arbres';         Titre = 'Les arbres';                 Import = '' }
+    [pscustomobject]@{ Nom = 'Végétation';     Titre = 'La végétation';              Import = '' }
+    [pscustomobject]@{ Nom = 'Route';          Titre = 'La route';                   Import = '' }
+    [pscustomobject]@{ Nom = 'Lampadaires';    Titre = 'La couleur des lampadaires'; Import = '' }
+    [pscustomobject]@{ Nom = 'Ciel';           Titre = 'Le ciel';                    Import = '' }
+    [pscustomobject]@{ Nom = 'Plage';          Titre = 'La plage';                   Import = '' }
+    [pscustomobject]@{ Nom = 'Eau';            Titre = 'L''eau';                     Import = '' }
+    [pscustomobject]@{ Nom = 'Sang (BloodFX)'; Titre = 'Le sang';                    Import = '' }
+    [pscustomobject]@{ Nom = 'ReShade';        Titre = 'Le ReShade';                 Import = 'reshade' }
+    [pscustomobject]@{ Nom = 'ENB';            Titre = 'L''ENB';                     Import = 'enb' }
+)
+
+function Test-ModEtape($Mod, $Etape) {
+    return [bool]($Mod -and $Etape -and ([string]$Mod.categorie).Trim() -ieq $Etape.Nom)
+}
+
+function Get-ModsEtape($Etape) {
+    return @(Get-CatalogueMods | Where-Object { Test-ModEtape $_ $Etape } | Sort-Object { [string]$_.nom })
+}
+
+function Get-ChoixEtape([string[]]$Selection, $Etape) {
+    # Mod choisi à cette étape ('' = jeu de base)
+    foreach ($id in @($Selection | Where-Object { $_ })) { if (Test-ModEtape (Get-ModCatalogue $id) $Etape) { return $id } }
+    return ''
+}
+
+function Set-ChoixEtape([string[]]$Selection, $Etape, [string]$Id) {
+    # Un seul mod par étape : il remplace l'ancien choix de la catégorie. $Id vide = jeu de base.
+    # Refusé (sélection inchangée) si le mod n'est pas de cette étape ou s'il est incompatible avec un autre choix
+    $avant = @($Selection | Where-Object { $_ })
+    $reste = @($avant | Where-Object { -not (Test-ModEtape (Get-ModCatalogue $_) $Etape) })
+    if (-not $Id) { return [pscustomobject]@{ Ok = $true; Selection = $reste; Conflits = @(); Message = '' } }
+    $m = Get-ModCatalogue $Id
+    if ($m -and -not (Test-ModEtape $m $Etape)) {
+        return [pscustomobject]@{ Ok = $false; Selection = $avant; Conflits = @(); Message = "« $($m.nom) » ne fait pas partie de l'étape « $($Etape.Nom) »." }
+    }
+    $r = Add-ModSelection $reste $Id
+    if (-not $r.Ok) { $r.Selection = $avant }
+    return $r
+}
+
+# ---- ReShade et ENB du joueur (fichiers gardés dans les données de l'appli, jamais envoyés au serveur)
+
+function Get-CheminImport([string]$Nom) {
+    if (-not $Nom -or $Nom -match '[\\/:]' -or $Nom.Contains('..')) { return $null }
+    return Join-Path $Script:DossierImports $Nom
+}
+
+function Get-NomImport([string]$Nom) {
+    # Nom affiché : le nom du fichier d'origine
+    return ($Nom -replace '^(reshade|enb)-[0-9a-f]{8}-', '')
+}
+
+function Get-PlanImport([string]$Type, [string[]]$Chemins) {
+    # Déjà rangé comme un mod (plugins, dossier GTA V) : installé tel quel. Sinon, à partir du dossier qui contient
+    # ses fichiers : l'ENB va dans le dossier de GTA V, le ReShade dans FiveM.app\plugins
+    $plan = Get-PlanInstallation $Chemins
+    if ($plan.Fichiers.Count -gt 0) { return $plan }
+    $exclus = @('desktop.ini', 'thumbs.db')
+    $reperes = if ($Type -eq 'enb') { @('enbseries.ini', 'enblocal.ini', 'd3d11.dll', 'enbseries') } else { @('reshade.ini', 'dxgi.dll', 'reshade.asi', 'reshade-shaders') }
+    $fichiers = New-Object Collections.Generic.List[object]
+    $ignores = New-Object Collections.Generic.HashSet[string]
+    $racine = $null
+    foreach ($c in $Chemins) {
+        $p = $c.Split('/')
+        for ($i = 0; $i -lt $p.Count; $i++) {
+            if ($reperes -contains $p[$i].ToLower()) {
+                $r = if ($i -eq 0) { '' } else { ($p[0..($i - 1)] -join '/') + '/' }
+                if ($null -eq $racine -or $r.Length -lt $racine.Length) { $racine = $r }
+                break
+            }
+        }
+    }
+    if ($null -eq $racine -and $Type -eq 'reshade') {
+        # Un preset seul : ReShade lit ReShadePreset.ini par défaut
+        $inis = @($Chemins | Where-Object { $_ -match '\.ini$' -and $exclus -notcontains $_.Split('/')[-1].ToLower() })
+        if ($inis.Count -eq 1) { $fichiers.Add([pscustomobject]@{ Source = $inis[0]; Cible = 'fivem'; Rel = 'plugins\ReShadePreset.ini' }) }
+    }
+    if ($null -ne $racine) {
+        foreach ($c in $Chemins) {
+            if ($exclus -contains $c.Split('/')[-1].ToLower()) { continue }
+            if (-not $c.StartsWith($racine, [StringComparison]::OrdinalIgnoreCase)) { $null = $ignores.Add(($c -replace '/[^/]*$', '')); continue }
+            $reste = $c.Substring($racine.Length).Replace('/', '\')
+            if ($Type -eq 'enb') { $fichiers.Add([pscustomobject]@{ Source = $c; Cible = 'gta'; Rel = $reste }) }
+            else { $fichiers.Add([pscustomobject]@{ Source = $c; Cible = 'fivem'; Rel = 'plugins\' + $reste }) }
+        }
+    }
+    return [pscustomobject]@{ Fichiers = $fichiers; Ignores = $ignores }
+}
+
+function Import-FichierPerso([string]$Type, [string]$Chemin) {
+    # Copie le ReShade ou l'ENB choisi par le joueur ; renvoie le nom du fichier gardé
+    if ($Type -notin 'reshade', 'enb') { throw 'Type d''import inconnu.' }
+    if (-not $Chemin -or -not [IO.File]::Exists($Chemin)) { throw 'Fichier introuvable.' }
+    $ext = [IO.Path]::GetExtension($Chemin).ToLower()
+    if ($Type -eq 'reshade' -and $ext -notin '.ini', '.zip', '.rar', '.7z') { throw 'Choisis ton preset ReShade (.ini) ou une archive (.zip, .rar, .7z).' }
+    if ($Type -eq 'enb' -and $ext -notin '.zip', '.rar', '.7z') { throw 'Choisis l''archive de ton ENB (.zip, .rar ou .7z).' }
+    if ($ext -eq '.zip') {
+        $z = [IO.Compression.ZipFile]::OpenRead($Chemin)
+        try { $noms = @($z.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace('\', '/') }) } finally { $z.Dispose() }
+        if ((Get-PlanImport $Type ([string[]]$noms)).Fichiers.Count -eq 0) {
+            if ($Type -eq 'enb') { throw 'Aucun ENB reconnu dans cette archive (enbseries.ini, enblocal.ini ou d3d11.dll).' }
+            throw 'Aucun ReShade reconnu dans cette archive (preset .ini, ReShade.ini ou dxgi.dll).'
+        }
+    }
+    [IO.Directory]::CreateDirectory($Script:DossierImports) | Out-Null
+    $base = ([IO.Path]::GetFileName($Chemin)) -replace '[^\w\.\- ]', '_'
+    $nom = "$Type-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + "-$base"
+    [IO.File]::Copy($Chemin, (Join-Path $Script:DossierImports $nom))
+    return $nom
+}
+
+function Get-ImportsRecette($Recette) {
+    $res = @()
+    foreach ($type in 'reshade', 'enb') {
+        $nom = [string]$Recette."$($type)_import"
+        if ($nom) { $res += [pscustomobject]@{ Type = $type; Fichier = $nom; Nom = (Get-NomImport $nom); Chemin = (Get-CheminImport $nom) } }
+    }
+    return $res
+}
+
+function Get-SignatureRecette($Recette) {
+    # Mods (id@version) et fichiers importés : change dès qu'un choix change
+    $s = @(Get-SignatureMods $Recette.elements) + @(Get-ImportsRecette $Recette | ForEach-Object { "import-$($_.Type)@$($_.Fichier)" })
+    return @($s | Sort-Object)
+}
+
 # ---- Partir d'un de mes packs
 
 function Get-ElementsPack($Pack) {
@@ -2396,6 +2541,8 @@ function New-Recette([string]$Nom, [string[]]$Elements, [string]$Base = '') {
         publiee  = $false
         serveur_id = ''   # id du pack sur le serveur (jp-…), une fois envoyé dans la Communauté
         source   = ''     # id du pack de la Communauté dont il vient (pack d'un autre joueur)
+        reshade_import = ''   # ReShade importé par le joueur (fichier dans imports\, jamais publié)
+        enb_import = ''       # ENB importé par le joueur
     }
 }
 
@@ -2419,6 +2566,8 @@ function ConvertTo-Recette($Objet) {
         publiee  = [bool]$Objet.publiee
         serveur_id = [string]$Objet.serveur_id
         source   = [string]$Objet.source
+        reshade_import = [string]$Objet.reshade_import
+        enb_import = [string]$Objet.enb_import
     }
 }
 
@@ -2445,7 +2594,7 @@ function Save-Recette($Recette) {
     $r.nom = $r.nom.Trim()
     if (-not $r.nom) { throw 'Donne un nom à ton pack.' }
     if ($r.nom.Length -gt 60) { throw 'Le nom est trop long (60 caractères au plus).' }
-    if ($r.elements.Count -eq 0) { throw 'Coche au moins un mod.' }
+    if ($r.elements.Count -eq 0 -and -not $r.reshade_import -and -not $r.enb_import) { throw 'Choisis au moins un élément pour ton pack.' }
     $c = @((Get-ConflitsSelection $r.elements))
     if ($c.Count -gt 0) { throw (Get-MessageConflit $c[0].B @($c[0].A)) }
     if (-not $r.id) { $r.id = (New-Recette 'x' @()).id }
@@ -2618,7 +2767,7 @@ function Get-EtatRecette($Recette, $Couches) {
     $liste = @($Couches)
     for ($j = [array]::IndexOf($liste, $c) + 1; $j -lt $liste.Count; $j++) { if ($liste[$j].Etat.type -eq 'vanilla') { return 'absent' } }
     $installes = @($c.Etat.elements | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object)
-    $attendus = @(Get-SignatureMods $Recette.elements)
+    $attendus = @(Get-SignatureRecette $Recette)
     if (($installes -join ';') -eq ($attendus -join ';')) { return 'ajour' }
     $idsInstalles = @($installes | ForEach-Object { ($_ -split '@')[0] }) -join ';'
     $idsAttendus = @($attendus | ForEach-Object { ($_ -split '@')[0] }) -join ';'
@@ -2629,7 +2778,13 @@ function Get-EtatRecette($Recette, $Couches) {
 function Test-ModsInstallables($Recette) {
     # Message d'erreur clair, ou $null si le pack peut être installé
     $r = Get-ResumeSelection $Recette.elements
-    if ($r.Mods.Count -eq 0) { return "« $($Recette.nom) » ne contient aucun mod." }
+    $imports = @(Get-ImportsRecette $Recette)
+    foreach ($i in $imports) {
+        if (-not $i.Chemin -or -not [IO.File]::Exists($i.Chemin)) {
+            return "Ton $(if ($i.Type -eq 'enb') { 'ENB' } else { 'ReShade' }) importé (« $($i.Nom) ») n'est plus sur ce PC. Importe-le à nouveau dans « Créer votre pack »."
+        }
+    }
+    if ($r.Mods.Count -eq 0 -and $imports.Count -eq 0) { return "« $($Recette.nom) » ne contient aucun mod." }
     if ($r.Manquants.Count -gt 0) { return "$($r.Manquants.Count) mod(s) de « $($Recette.nom) » ne sont plus dans le catalogue. Ouvre ce pack dans « Créer votre pack » et enregistre-le à nouveau." }
     if ($r.Conflits.Count -gt 0) { return (Get-MessageConflit $r.Conflits[0].B @($r.Conflits[0].A)) }
     return $null
@@ -2669,11 +2824,16 @@ function Install-Recette($Recette, [string]$FiveM) {
                 else { Write-Journal "Mod $k sur $n : téléchargement de « $($m.nom) »…" }
                 Receive-FichierDrive (Get-LienMod ([string]$m.id)) $fichier
             }
-            $archives.Add([pscustomobject]@{ Mod = $m; Archive = $fichier })
+            $archives.Add([pscustomobject]@{ Mod = $m; Archive = $fichier; Import = '' })
+        }
+        # ReShade et ENB du joueur : installés avec le reste, dans la même couche
+        foreach ($i in @(Get-ImportsRecette $Recette)) {
+            $libelle = if ($i.Type -eq 'enb') { 'Ton ENB' } else { 'Ton ReShade' }
+            $archives.Add([pscustomobject]@{ Mod = [pscustomobject]@{ nom = "$libelle ($($i.Nom))" }; Archive = $i.Chemin; Import = $i.Type })
         }
         Install-RecetteDepuisArchives $Recette $archives.ToArray() $FiveM $gta $temp
-        # Installé : les archives des mods ne servent plus
-        foreach ($a in $archives) { try { [IO.File]::Delete($a.Archive) } catch { } }
+        # Installé : les archives des mods ne servent plus (les fichiers importés sont gardés)
+        foreach ($a in $archives) { if (-not $a.Import) { try { [IO.File]::Delete($a.Archive) } catch { } } }
     } finally {
         try { [IO.Directory]::Delete($temp, $true) } catch { }
     }
@@ -2690,7 +2850,10 @@ function Install-RecetteDepuisArchives($Recette, $Archives, [string]$FiveM, [str
         foreach ($a in @($Archives)) {
             $k++
             $locales = @{}
-            if ((Get-TypeArchive $a.Archive) -eq 'zip') {
+            if ($a.Archive -match '\.ini$') {
+                # Preset ReShade seul
+                $locales[[IO.Path]::GetFileName($a.Archive)] = $a.Archive
+            } elseif ((Get-TypeArchive $a.Archive) -eq 'zip') {
                 $z = [IO.Compression.ZipFile]::OpenRead($a.Archive)
                 $zips.Add($z)
                 foreach ($e in $z.Entries) { if ($e.Name -and -not (Test-FichierNote $e)) { $locales[$e.FullName.Replace('\', '/')] = $e } }
@@ -2703,7 +2866,7 @@ function Install-RecetteDepuisArchives($Recette, $Archives, [string]$FiveM, [str
                     if (-not (Test-FichierNote $f)) { $locales[$f.Substring($base.Length + 1).Replace('\', '/')] = $f }
                 }
             }
-            $plan = Get-PlanInstallation ([string[]]@($locales.Keys))
+            $plan = if ($a.Import) { Get-PlanImport $a.Import ([string[]]@($locales.Keys)) } else { Get-PlanInstallation ([string[]]@($locales.Keys)) }
             if ($plan.Fichiers.Count -eq 0) {
                 throw "Structure non reconnue pour le mod « $($a.Mod.nom) » : ni dossier « mods », « citizen » ou « plugins », ni dossier « GTA V »."
             }
@@ -2735,7 +2898,7 @@ function Install-RecetteDepuisArchives($Recette, $Archives, [string]$FiveM, [str
         } else {
             Remove-CouchesAuDessusBase $FiveM
         }
-        $infos = @{ nom = [string]$Recette.nom; version = ''; type = 'recette'; lien = [string]$Recette.id; elements = @(Get-SignatureMods $Recette.elements) }
+        $infos = @{ nom = [string]$Recette.nom; version = ''; type = 'recette'; lien = [string]$Recette.id; elements = @(Get-SignatureRecette $Recette) }
         $plan = [pscustomobject]@{ Fichiers = $fichiers; Ignores = (New-Object Collections.Generic.HashSet[string]) }
         Install-Plan $infos $plan $sources $true $FiveM $Gta $Debut
     } finally {
@@ -3935,83 +4098,66 @@ $Script:Xaml = @'
               </StackPanel>
             </Grid>
           </ScrollViewer>
-          <!-- Page : composer son pack (catalogue de mods, packs composés enregistrés sur ce PC) -->
+          <!-- Page : créer son pack, étape par étape (une catégorie par écran, un seul mod par catégorie, puis le récap) -->
           <ScrollViewer x:Name="PageComposer" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
             <StackPanel Margin="30,104,30,96" MaxWidth="1240">
               <TextBlock Text="Créer votre pack" Style="{StaticResource TitrePage}"/>
-              <Grid>
+              <WrapPanel x:Name="ListeEtapesCreateur" Margin="0,18,0,0"/>
+              <TextBlock x:Name="TxtEtapeKicker" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Accent}" Margin="2,28,0,0"/>
+              <TextBlock x:Name="TxtEtapeTitre" FontFamily="Bahnschrift" FontSize="34" FontWeight="Bold" Foreground="{StaticResource Texte}" Margin="0,2,0,0"/>
+              <Border x:Name="AlerteConflit" CornerRadius="10" Background="#24FF9F0A" BorderBrush="#66FF9F0A" BorderThickness="1" Padding="14,10" Margin="0,14,0,0" Visibility="Collapsed">
+                <TextBlock x:Name="TxtConflit" FontSize="13" Foreground="#FFB340" TextWrapping="Wrap" LineHeight="19"/>
+              </Border>
+              <StackPanel x:Name="ZoneChoix" Margin="0,18,0,0">
+                <WrapPanel x:Name="ListeChoixCreateur"/>
+                <TextBlock x:Name="TxtCatalogueVide" Text="Pas encore de mod dans cette catégorie." FontSize="13" Foreground="{StaticResource Texte2}" Margin="2,0,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+              <Grid x:Name="ZoneRecap" Margin="0,18,0,0" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="26"/>
                   <ColumnDefinition Width="380"/>
                 </Grid.ColumnDefinitions>
-
-                <!-- Catalogue des mods, groupés par catégorie -->
-                <StackPanel>
-                  <StackPanel x:Name="ZonePartirPack">
-                    <TextBlock Text="Partir d'un de mes packs" Style="{StaticResource Rubrique}"/>
-                    <WrapPanel x:Name="ListePacksBase"/>
-                    <TextBlock x:Name="TxtPacksBase" FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="2,2,0,0" LineHeight="18"/>
-                  </StackPanel>
-                  <StackPanel x:Name="ListeModsCatalogue"/>
-                  <TextBlock x:Name="TxtCatalogueVide" Text="Le catalogue de mods arrive bientôt." FontSize="13" Foreground="{StaticResource Texte2}" Margin="2,34,0,0" Visibility="Collapsed"/>
-                </StackPanel>
-
-                <!-- Mon pack : résumé en direct -->
-                <StackPanel Grid.Column="2">
-                  <TextBlock Text="Mon pack" Style="{StaticResource Rubrique}"/>
-                  <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="18,16,18,14">
-                    <StackPanel>
-                      <TextBlock Text="Nom du pack" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,0,0,6"/>
-                      <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
-                        <TextBox x:Name="TxtNomRecette" MaxLength="60" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" Padding="10,8"/>
-                      </Border>
-                      <Grid Margin="0,16,0,0">
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel>
-                          <TextBlock Text="MODS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
-                          <TextBlock x:Name="TxtNbMods" Text="0" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1">
-                          <TextBlock Text="TAILLE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
-                          <TextBlock x:Name="TxtTailleRecette" Text="0 Mo" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                          <TextBlock Text="IMPACT FPS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Texte2}"/>
-                          <TextBlock x:Name="TxtNiveauFps" Text="Aucun" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-                        </StackPanel>
-                      </Grid>
-                      <ProgressBar x:Name="BarreFps" Height="6" Maximum="30" Margin="0,12,0,6"/>
-                      <TextBlock x:Name="TxtFpsRecette" FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
-                      <Border x:Name="AlerteConflit" CornerRadius="10" Background="#26FF9F0A" BorderBrush="#66FF9F0A" BorderThickness="1" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
-                        <DockPanel>
-                          <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="#FFB340" Margin="0,1,10,0"/>
-                          <TextBlock x:Name="TxtConflit" FontSize="12.5" Foreground="#FFD08A" TextWrapping="Wrap" LineHeight="18"/>
-                        </DockPanel>
-                      </Border>
-                      <TextBlock Text="Mods choisis" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,18,0,4"/>
-                      <StackPanel x:Name="ListeModsChoisis"/>
-                      <TextBlock x:Name="TxtAucunMod" Text="Aucun mod coché pour l'instant." FontSize="12" Foreground="{StaticResource Texte2}" Margin="0,2,0,0"/>
-                      <Grid Margin="0,18,0,0">
-                        <Button x:Name="BtnViderRecette" Style="{StaticResource Lien}" Content="Tout décocher" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-6,0,0,0"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                          <Button x:Name="BtnEnregistrerRecette" Style="{StaticResource Secondaire}" Content="Enregistrer"/>
-                          <Button x:Name="BtnInstallerRecette" Style="{StaticResource Pilule}" Content="Installer" Margin="8,0,0,0"/>
-                        </StackPanel>
-                      </Grid>
-                      <TextBlock x:Name="TxtInfoRecette" FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                <Border CornerRadius="16" Style="{StaticResource Verre}" VerticalAlignment="Top">
+                  <StackPanel x:Name="ListeRecapChoix" Margin="0,6"/>
+                </Border>
+                <Border Grid.Column="2" CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" VerticalAlignment="Top">
+                  <StackPanel>
+                    <TextBlock Text="Nom du pack" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,0,0,6"/>
+                    <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1">
+                      <TextBox x:Name="TxtNomRecette" MaxLength="60" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="14" Padding="10,8"/>
+                    </Border>
+                    <Grid Margin="0,20,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel>
+                        <TextBlock Text="À télécharger" FontSize="12" Foreground="{StaticResource Texte2}"/>
+                        <TextBlock x:Name="TxtTailleRecette" FontFamily="Bahnschrift" FontSize="26" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="1">
+                        <TextBlock Text="Impact FPS" FontSize="12" Foreground="{StaticResource Texte2}"/>
+                        <TextBlock x:Name="TxtNiveauFps" FontFamily="Bahnschrift" FontSize="26" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                      </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="TxtFpsRecette" FontSize="12" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+                      <Button x:Name="BtnEnregistrerRecette" Style="{StaticResource Secondaire}" Content="Enregistrer"/>
+                      <Button x:Name="BtnInstallerRecette" Style="{StaticResource Pilule}" Content="Installer" Margin="8,0,0,0"/>
                     </StackPanel>
-                  </Border>
-                  <TextBlock Text="Tes packs composés" Style="{StaticResource Rubrique}"/>
-                  <Border CornerRadius="12" Style="{StaticResource Verre}">
-                    <StackPanel x:Name="ListeRecettes"/>
-                  </Border>
-                </StackPanel>
+                    <TextBlock x:Name="TxtInfoRecette" FontSize="11.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </Border>
               </Grid>
+              <Grid Margin="0,22,0,0">
+                <Button x:Name="BtnEtapePrec" Style="{StaticResource Secondaire}" Content="Précédent" HorizontalAlignment="Left"/>
+                <Button x:Name="BtnEtapeSuiv" Style="{StaticResource Pilule}" Content="Suivant" HorizontalAlignment="Right"/>
+              </Grid>
+              <TextBlock Text="Tes packs créés" Style="{StaticResource Rubrique}"/>
+              <Border CornerRadius="12" Style="{StaticResource Verre}">
+                <StackPanel x:Name="ListeRecettes"/>
+              </Border>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -4087,7 +4233,10 @@ $Script:Xaml = @'
                 <ProgressBar x:Name="Barre" Height="6" Maximum="100" Margin="0,8,0,7"/>
                 <TextBlock x:Name="TxtStatut" FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="TxtEta" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="0,2,0,0"/>
-                <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Détails" FontSize="11" HorizontalAlignment="Left" Margin="-6,3,0,-4"/>
+                <StackPanel Orientation="Horizontal" Margin="-6,3,0,-4">
+                  <Button x:Name="BtnDetails" Style="{StaticResource Lien}" Content="Détails" FontSize="11"/>
+                  <Button x:Name="BtnArreter" Style="{StaticResource Lien}" Content="Arrêter le téléchargement" FontSize="11" Foreground="#FF453A" Margin="6,0,0,0" Visibility="Collapsed"/>
+                </StackPanel>
               </StackPanel>
             </Border>
           </Grid>
@@ -4998,6 +5147,8 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         return
     }
     $Script:Occupe = $true
+    $Script:DemandeArret = $false; $Script:ArretPossible = $false
+    $C.BtnArreter.Visibility = 'Collapsed'
     if (-not $Script:NomOperation) { $Script:NomOperation = $Libelle.TrimEnd('…') }
     $ancien = $null
     if ($Bouton) { $ancien = $Bouton.Content; $Bouton.Content = $Libelle }
@@ -5013,7 +5164,11 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         & $Action
     } catch {
         $msg = $_.Exception.Message
-        if ($msg -eq 'ADMIN_REQUIS') {
+        if ($msg -eq 'ARRET_DEMANDE') {
+            Write-Journal 'Téléchargement arrêté à la demande. Rien n''a été installé.'
+            $C.TxtStatut.Text = 'Téléchargement arrêté.'
+            $null = Show-Alerte 'Téléchargement arrêté' 'Rien n''a été installé ni modifié dans ton jeu. Ce qui est déjà téléchargé est gardé sur ce PC : relance l''installation pour reprendre là où tu t''es arrêté.'
+        } elseif ($msg -eq 'ADMIN_REQUIS') {
             Write-Journal 'Droits administrateur nécessaires pour modifier le dossier de GTA V.'
             $C.TxtStatut.Text = 'Autorisation nécessaire.'
             if (Show-Alerte 'Autorisation nécessaire' 'Ce pack modifie le dossier de GTA V, protégé par Windows. L''application doit être relancée en mode administrateur. Rien n''a été modifié.' $true 'Relancer') {
@@ -5026,6 +5181,8 @@ function Invoke-Operation($Bouton, [string]$Libelle, [scriptblock]$Action) {
         }
     } finally {
         $Script:Occupe = $false
+        $Script:DemandeArret = $false; $Script:ArretPossible = $false
+        $C.BtnArreter.Visibility = 'Collapsed'
         $Script:NomOperation = $null
         if ($Bouton) { $Bouton.Content = $ancien }
         $C.CarteProgression.Visibility = 'Collapsed'
@@ -6125,7 +6282,8 @@ $Script:CouleursImpact = @{ leger = '#30D158'; moyen = '#FF9F0A'; lourd = '#FF45
 
 function Reset-Composition {
     # Pack en cours de composition : Id = pack composé ouvert pour être modifié ($null = nouveau)
-    $Script:Composition = @{ Id = $null; Nom = ''; Selection = @(); Base = '' }
+    # ReshadeImport / EnbImport : fichier importé par le joueur ; ...Actif : choisi à cette étape. Etape : écran affiché
+    $Script:Composition = @{ Id = $null; Nom = ''; Selection = @(); Base = ''; ReshadeImport = ''; ReshadeActif = $false; EnbImport = ''; EnbActif = $false; Etape = 0 }
     $Script:MessageConflit = ''
     if ($Script:C -and $Script:C.TxtNomRecette) { $Script:C.TxtNomRecette.Text = '' }
 }
@@ -6156,193 +6314,247 @@ function Get-MetaMod($Mod) {
     return $m -join '  ·  '
 }
 
-function New-CarteMod($Mod, [bool]$Coche, $Bloquants) {
-    # Une liste vide passée par un « if » arrive en $null : @($null).Count vaut 1, d'où le filtre
-    $Bloquants = @($Bloquants | Where-Object { $_ })
-    $bloque = -not $Coche -and $Bloquants.Count -gt 0
+function Get-CleImport($Etape) {
+    # Clés du pack en cours pour l'import de cette étape ('' si l'étape n'accepte pas d'import)
+    switch ($Etape.Import) { 'reshade' { return 'Reshade' } 'enb' { return 'Enb' } }
+    return ''
+}
+
+function Test-EtapeFaite($Etape) {
+    # Un choix autre que le jeu de base
+    $k = Get-CleImport $Etape
+    if ($k -and $Script:Composition["$($k)Actif"]) { return $true }
+    return [bool](Get-ChoixEtape $Script:Composition.Selection $Etape)
+}
+
+function Get-LibelleChoix($Etape) {
+    $k = Get-CleImport $Etape
+    if ($k -and $Script:Composition["$($k)Actif"]) { return 'Le mien : ' + (Get-NomImport ([string]$Script:Composition["$($k)Import"])) }
+    $id = Get-ChoixEtape $Script:Composition.Selection $Etape
+    if ($id) { return (Get-NomMod $id) }
+    return 'Jeu de base'
+}
+
+function Set-EtapeCreateur([int]$Index) {
+    $Script:Composition.Etape = [Math]::Max(0, [Math]::Min($Index, $Script:EtapesCreateur.Count))
+    $Script:MessageConflit = ''
+    Update-PageComposer
+    $Script:C.PageComposer.ScrollToTop()
+}
+
+function New-CarteChoix([string]$Titre, [string]$Meta, [string]$Image, [string]$Icone, [bool]$Choisi, [string]$Tag) {
+    # Carte d'un choix : image en haut, nom et infos en bas ; choisie = contour de la couleur 7734 et coche
     $carte = New-Object Windows.Controls.Border
-    $carte.Style = $Script:Fenetre.FindResource('Verre')
-    $carte.CornerRadius = New-Object Windows.CornerRadius(14)
-    $carte.Padding = New-Object Windows.Thickness(12)
-    $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 10)
-    $carte.Cursor = 'Hand'
-    $carte.Tag = [string]$Mod.id
-    if ($Coche) {
-        $carte.BorderThickness = New-Object Windows.Thickness(1.5)
-        $carte.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Accent')
-    }
-    if ($bloque) { $carte.Opacity = 0.6 }
-
+    $carte.Width = 280; $carte.Height = 226
+    $carte.CornerRadius = New-Object Windows.CornerRadius(16)
+    $carte.Margin = New-Object Windows.Thickness(0, 0, 14, 14)
+    $carte.Cursor = 'Hand'; $carte.Tag = $Tag
+    $carte.BorderThickness = New-Object Windows.Thickness(2)
+    if ($Choisi) { $carte.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Accent') } else { $carte.BorderBrush = New-PinceauFige '#1FFFFFFF' }
+    $carte.Background = New-PinceauFige '#121624'
     $g = New-Object Windows.Controls.Grid
-    foreach ($l in 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $l; $g.ColumnDefinitions.Add($cd) }
-    $null = $g.Children.Add((New-ImageMod $Mod))
-
+    $r1 = New-Object Windows.Controls.RowDefinition; $r1.Height = New-Object Windows.GridLength(150)
+    $r2 = New-Object Windows.Controls.RowDefinition; $r2.Height = New-Object Windows.GridLength(1, 'Star')
+    $g.RowDefinitions.Add($r1); $g.RowDefinitions.Add($r2)
+    $haut = New-Object Windows.Controls.Border
+    $haut.CornerRadius = New-Object Windows.CornerRadius(14, 14, 0, 0)
+    $ch = if ($Image) { Get-ImageApercu $Image } else { $null }
+    $img = if ($ch) { New-ImageBrush $ch 560 } else { $null }
+    if ($img) { $haut.Background = $img }
+    else {
+        $haut.Background = New-PinceauFige '#161B2A'
+        $ic = New-Object Windows.Controls.TextBlock
+        $ic.Text = $Icone; $ic.FontFamily = $Script:Fenetre.FindResource('Icones'); $ic.FontSize = 30
+        $ic.Foreground = New-PinceauFige '#7D849A'; $ic.HorizontalAlignment = 'Center'; $ic.VerticalAlignment = 'Center'
+        $haut.Child = $ic
+    }
+    $null = $g.Children.Add($haut)
     $sp = New-Object Windows.Controls.StackPanel
-    $sp.Margin = New-Object Windows.Thickness(14, 0, 12, 0)
-    $sp.VerticalAlignment = 'Center'
-    [Windows.Controls.Grid]::SetColumn($sp, 1)
-    $null = $sp.Children.Add((New-Texte ([string]$Mod.nom) 15 'SemiBold'))
-    $meta = New-Object Windows.Controls.TextBlock
-    $meta.FontSize = 12; $meta.Margin = New-Object Windows.Thickness(0, 2, 0, 0)
-    $meta.Foreground = New-PinceauFige '#98989F'
-    $meta.Text = Get-MetaMod $Mod
-    $couleur = $Script:CouleursImpact[[string]$Mod.impact]
-    if ($couleur) {
-        # Pastille de couleur de l'impact FPS devant la ligne
-        $meta.Inlines.Clear()
-        $point = New-Object Windows.Documents.Run('● ')
-        $point.Foreground = New-PinceauFige $couleur
-        $meta.Inlines.Add($point)
-        $meta.Inlines.Add((New-Object Windows.Documents.Run((Get-MetaMod $Mod))))
-    }
-    $null = $sp.Children.Add($meta)
-    if ($Mod.description) {
-        $d = New-Object Windows.Controls.TextBlock
-        $d.Text = [string]$Mod.description
-        $d.FontSize = 12.5; $d.TextWrapping = 'Wrap'; $d.LineHeight = 18; $d.MaxHeight = 38; $d.TextTrimming = 'WordEllipsis'
-        $d.Foreground = New-PinceauFige '#C7C7CC'
-        $d.Margin = New-Object Windows.Thickness(0, 5, 0, 0)
-        $null = $sp.Children.Add($d)
-    }
-    if ($bloque) {
-        $noms = @($Bloquants | ForEach-Object { '« ' + (Get-NomMod $_) + ' »' }) -join ', '
-        $t = New-Texte "Incompatible avec $noms" 12 'SemiBold' '#FFB340'
-        $t.Margin = New-Object Windows.Thickness(0, 5, 0, 0)
-        $null = $sp.Children.Add($t)
-    }
+    $sp.Margin = New-Object Windows.Thickness(16, 12, 16, 10); $sp.VerticalAlignment = 'Center'
+    [Windows.Controls.Grid]::SetRow($sp, 1)
+    $nom = New-Texte $Titre 15 'SemiBold' '#FFFFFF'; $nom.TextTrimming = 'CharacterEllipsis'
+    $null = $sp.Children.Add($nom)
+    if ($Meta) { $m = New-Texte $Meta 12 'Normal' '#A3A9BD'; $m.TextTrimming = 'CharacterEllipsis'; $m.Margin = New-Object Windows.Thickness(0, 3, 0, 0); $null = $sp.Children.Add($m) }
     $null = $g.Children.Add($sp)
-
-    $inter = New-Interrupteur $Coche
-    $inter.IsHitTestVisible = $false   # toute la carte se clique
-    $inter.VerticalAlignment = 'Center'
-    [Windows.Controls.Grid]::SetColumn($inter, 2)
-    $null = $g.Children.Add($inter)
+    if ($Choisi) {
+        $coche = New-Object Windows.Controls.Border
+        $coche.Width = 28; $coche.Height = 28; $coche.CornerRadius = New-Object Windows.CornerRadius(14)
+        $coche.HorizontalAlignment = 'Right'; $coche.VerticalAlignment = 'Top'; $coche.Margin = New-Object Windows.Thickness(0, 10, 10, 0)
+        $coche.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'Accent')
+        $v = New-Object Windows.Controls.TextBlock
+        $v.Text = [string][char]0xE73E; $v.FontFamily = $Script:Fenetre.FindResource('Icones'); $v.FontSize = 13; $v.Foreground = New-PinceauFige '#FFFFFF'
+        $v.HorizontalAlignment = 'Center'; $v.VerticalAlignment = 'Center'
+        $coche.Child = $v
+        $null = $g.Children.Add($coche)
+    }
     $carte.Child = $g
-    $carte.Add_MouseLeftButtonUp({ param($s, $e) Switch-ModComposition ([string]$s.Tag) })
+    $carte.Add_MouseLeftButtonUp({ param($s, $e) Select-ChoixCreateur ([string]$s.Tag) })
     return $carte
 }
 
-function Switch-ModComposition([string]$Id) {
-    $sel = @($Script:Composition.Selection)
-    if ($sel -contains $Id) {
-        $Script:Composition.Selection = @(Remove-ModSelection $sel $Id)
-        $Script:MessageConflit = ''
-        Update-PageComposer
-        return
-    }
-    $r = Add-ModSelection $sel $Id
-    if (-not $r.Ok) {
-        # Deux mods incompatibles ne peuvent pas être cochés ensemble : rien ne change, on explique pourquoi
-        $Script:MessageConflit = $r.Message
-        Update-PageComposer
-        $null = Show-Alerte 'Ces mods ne vont pas ensemble' $r.Message
-        return
-    }
-    $Script:Composition.Selection = @($r.Selection)
+function Select-ChoixCreateur([string]$Tag) {
+    # base | mod:<id> | import (le fichier déjà importé) | importer (choisir un fichier)
+    $e = $Script:EtapesCreateur[[int]$Script:Composition.Etape]
+    $k = Get-CleImport $e
     $Script:MessageConflit = ''
+    if ($Tag -eq 'importer') {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = if ($k -eq 'Enb') { 'Choisis l''archive de ton ENB' } else { 'Choisis ton preset ReShade ou son archive' }
+        $dlg.Filter = if ($k -eq 'Enb') { 'Archive ENB (*.zip;*.rar;*.7z)|*.zip;*.rar;*.7z' } else { 'ReShade (*.ini;*.zip;*.rar;*.7z)|*.ini;*.zip;*.rar;*.7z' }
+        if (-not $dlg.ShowDialog($Script:Fenetre)) { return }
+        try { $nom = Import-FichierPerso $e.Import $dlg.FileName }
+        catch { $null = Show-Alerte 'Fichier refusé' $_.Exception.Message; return }
+        $Script:Composition["$($k)Import"] = $nom
+        $Tag = 'import'
+    }
+    if ($Tag -eq 'import') {
+        $Script:Composition.Selection = (Set-ChoixEtape $Script:Composition.Selection $e '').Selection
+        $Script:Composition["$($k)Actif"] = $true
+    } else {
+        $id = if ($Tag -like 'mod:*') { $Tag.Substring(4) } else { '' }
+        $r = Set-ChoixEtape $Script:Composition.Selection $e $id
+        if ($r.Ok) {
+            $Script:Composition.Selection = $r.Selection
+            if ($k) { $Script:Composition["$($k)Actif"] = $false }
+        } else { $Script:MessageConflit = $r.Message }
+    }
     Update-PageComposer
+}
+
+function Update-EtapesCreateur {
+    # Fil des étapes : numéro (ou coche si un choix est fait), étape ouverte en surbrillance
+    $C = $Script:C
+    $C.ListeEtapesCreateur.Children.Clear()
+    $n = $Script:EtapesCreateur.Count
+    for ($k = 0; $k -le $n; $k++) {
+        $courante = $k -eq [int]$Script:Composition.Etape
+        $b = New-Object Windows.Controls.Border
+        $b.CornerRadius = New-Object Windows.CornerRadius(16)
+        $b.Padding = New-Object Windows.Thickness(12, 7, 14, 7)
+        $b.Margin = New-Object Windows.Thickness(0, 0, 8, 8)
+        $b.Cursor = 'Hand'; $b.Tag = $k
+        $b.BorderThickness = New-Object Windows.Thickness(1)
+        if ($courante) { $b.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Accent'); $b.Background = New-PinceauFige '#26FFFFFF' }
+        else { $b.BorderBrush = New-PinceauFige '#1AFFFFFF'; $b.Background = New-PinceauFige '#0DFFFFFF' }
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        $num = New-Object Windows.Controls.TextBlock
+        $num.FontWeight = 'Bold'; $num.VerticalAlignment = 'Center'; $num.Margin = New-Object Windows.Thickness(0, 0, 8, 0)
+        $num.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Accent')
+        if ($k -lt $n -and (Test-EtapeFaite $Script:EtapesCreateur[$k])) {
+            $num.Text = [string][char]0xE73E; $num.FontFamily = $Script:Fenetre.FindResource('Icones'); $num.FontSize = 12
+        } else {
+            $num.Text = if ($k -lt $n) { '{0:00}' -f ($k + 1) } else { [string][char]0xE8FD }
+            if ($k -lt $n) { $num.FontFamily = New-Object Windows.Media.FontFamily('Bahnschrift'); $num.FontSize = 14 } else { $num.FontFamily = $Script:Fenetre.FindResource('Icones'); $num.FontSize = 12 }
+        }
+        $null = $sp.Children.Add($num)
+        $nom = if ($k -lt $n) { $Script:EtapesCreateur[$k].Nom } else { 'Récap' }
+        $t = New-Texte $nom 13 'SemiBold' $(if ($courante) { '#FFFFFF' } else { '#C7CBD6' })
+        $t.VerticalAlignment = 'Center'
+        $null = $sp.Children.Add($t)
+        $b.Child = $sp
+        $b.Add_MouseLeftButtonUp({ param($s, $e) Set-EtapeCreateur ([int]$s.Tag) })
+        $null = $C.ListeEtapesCreateur.Children.Add($b)
+    }
 }
 
 function Update-PageComposer {
     $C = $Script:C
     if (-not $C.PageComposer) { return }
     if (-not $Script:Composition) { Reset-Composition }
-    $sel = @($Script:Composition.Selection)
-
-    # Partir d'un de mes packs (ceux qui listent leurs mods)
-    $C.ListePacksBase.Children.Clear()
-    $bases = @(Get-PacksAvecMods)
-    foreach ($p in $bases) {
-        $b = New-Object Windows.Controls.Button
-        $b.Style = $Script:Fenetre.FindResource('Secondaire')
-        $b.Content = "$((Split-NomPack ([string]$p.nom)).Nom)  ·  $(@(Get-ElementsPack $p).Count) mods"
-        $b.Margin = New-Object Windows.Thickness(0, 0, 8, 8)
-        $b.Tag = $p
-        $b.Add_Click({ param($s, $e) Open-RecetteDepuisPack $s.Tag })
-        $null = $C.ListePacksBase.Children.Add($b)
-    }
-    $C.TxtPacksBase.Text = if ($bases.Count) { 'Le pack s''ouvre avec tous ses mods cochés : décoche ce que tu ne veux pas.' }
-                           else { 'Mes packs ne sont pas encore découpés en mods : compose le tien à partir du catalogue.' }
-
-    # Catalogue
-    $C.ListeModsCatalogue.Children.Clear()
-    $groupes = @(Get-CategoriesMods)
-    foreach ($gr in $groupes) {
-        $t = New-Object Windows.Controls.TextBlock
-        $t.Style = $Script:Fenetre.FindResource('Rubrique')
-        $t.Text = $gr.Nom
-        $null = $C.ListeModsCatalogue.Children.Add($t)
-        foreach ($m in $gr.Mods) {
-            $coche = $sel -contains [string]$m.id
-            $bloquants = if ($coche) { @() } else { @(Get-ConflitsMod ([string]$m.id) $sel) }
-            $null = $C.ListeModsCatalogue.Children.Add((New-CarteMod $m $coche $bloquants))
+    $n = $Script:EtapesCreateur.Count
+    $i = [Math]::Max(0, [Math]::Min([int]$Script:Composition.Etape, $n))
+    $Script:Composition.Etape = $i
+    Update-EtapesCreateur
+    $C.AlerteConflit.Visibility = if ($Script:MessageConflit) { 'Visible' } else { 'Collapsed' }
+    $C.TxtConflit.Text = [string]$Script:MessageConflit
+    $C.BtnEtapePrec.Visibility = if ($i -gt 0) { 'Visible' } else { 'Hidden' }
+    if ($i -lt $n) {
+        $e = $Script:EtapesCreateur[$i]
+        $C.TxtEtapeKicker.Text = "ÉTAPE $($i + 1) SUR $n"
+        $C.TxtEtapeTitre.Text = $e.Titre
+        $C.ZoneChoix.Visibility = 'Visible'; $C.ZoneRecap.Visibility = 'Collapsed'
+        $C.BtnEtapeSuiv.Visibility = 'Visible'
+        $C.BtnEtapeSuiv.Content = if ($i -eq $n - 1) { 'Voir le récap' } else { 'Suivant' }
+        $C.ListeChoixCreateur.Children.Clear()
+        $k = Get-CleImport $e
+        $importActif = $k -and $Script:Composition["$($k)Actif"]
+        $choix = Get-ChoixEtape $Script:Composition.Selection $e
+        $null = $C.ListeChoixCreateur.Children.Add((New-CarteChoix 'Jeu de base' 'Ne rien changer' '' ([string][char]0xE80F) (-not $choix -and -not $importActif) 'base'))
+        $mods = @(Get-ModsEtape $e)
+        foreach ($m in $mods) {
+            $null = $C.ListeChoixCreateur.Children.Add((New-CarteChoix ([string]$m.nom) (Get-MetaMod $m) ([string]$m.image) ([string][char]0xE7C3) ([string]$m.id -eq $choix) "mod:$($m.id)"))
         }
+        if ($k) {
+            $fichier = [string]$Script:Composition["$($k)Import"]
+            if ($fichier) { $null = $C.ListeChoixCreateur.Children.Add((New-CarteChoix 'Le mien' (Get-NomImport $fichier) '' ([string][char]0xE8B5) ([bool]$importActif) 'import')) }
+            $aide = if ($k -eq 'Enb') { 'Archive .zip, .rar ou .7z' } else { 'Preset .ini ou archive' }
+            $titre = if ($fichier) { 'Importer un autre' } else { 'Importer le mien' }
+            $null = $C.ListeChoixCreateur.Children.Add((New-CarteChoix $titre $aide '' ([string][char]0xE710) $false 'importer'))
+        }
+        $C.TxtCatalogueVide.Visibility = if ($mods.Count -eq 0 -and -not $k) { 'Visible' } else { 'Collapsed' }
+    } else {
+        $C.TxtEtapeKicker.Text = 'RÉCAP'
+        $C.TxtEtapeTitre.Text = 'Ton pack'
+        $C.ZoneChoix.Visibility = 'Collapsed'; $C.ZoneRecap.Visibility = 'Visible'
+        $C.BtnEtapeSuiv.Visibility = 'Collapsed'
+        Update-RecapCreateur
     }
-    $C.TxtCatalogueVide.Visibility = if ($groupes.Count) { 'Collapsed' } else { 'Visible' }
-    Update-ResumeComposer
     Update-ListeRecettes
 }
 
-function Update-ResumeComposer {
+function Update-RecapCreateur {
     $C = $Script:C
-    $sel = @($Script:Composition.Selection)
-    $r = Get-ResumeSelection $sel
+    $C.ListeRecapChoix.Children.Clear()
+    $n = $Script:EtapesCreateur.Count
+    for ($k = 0; $k -lt $n; $k++) {
+        $e = $Script:EtapesCreateur[$k]
+        if ($k -gt 0) { $null = $C.ListeRecapChoix.Children.Add((New-Separateur)) }
+        $g = New-Object Windows.Controls.Grid
+        $g.Margin = New-Object Windows.Thickness(18, 9, 10, 9)
+        foreach ($w in 190, 0, -1) {
+            $cd = New-Object Windows.Controls.ColumnDefinition
+            $cd.Width = if ($w -gt 0) { New-Object Windows.GridLength($w) } elseif ($w -eq 0) { New-Object Windows.GridLength(1, 'Star') } else { [Windows.GridLength]::Auto }
+            $g.ColumnDefinitions.Add($cd)
+        }
+        $t1 = New-Texte $e.Nom 13 'Normal' '#A3A9BD'; $t1.VerticalAlignment = 'Center'
+        $fait = Test-EtapeFaite $e
+        $t2 = New-Texte (Get-LibelleChoix $e) 13.5 $(if ($fait) { 'SemiBold' } else { 'Normal' }) $(if ($fait) { '#FFFFFF' } else { '#7D849A' })
+        $t2.VerticalAlignment = 'Center'; $t2.TextTrimming = 'CharacterEllipsis'
+        [Windows.Controls.Grid]::SetColumn($t2, 1)
+        $b = New-Object Windows.Controls.Button
+        $b.Style = $Script:Fenetre.FindResource('Lien'); $b.Content = 'Changer'; $b.FontSize = 12; $b.Tag = $k
+        $b.Add_Click({ param($s, $a) Set-EtapeCreateur ([int]$s.Tag) })
+        [Windows.Controls.Grid]::SetColumn($b, 2)
+        $null = $g.Children.Add($t1); $null = $g.Children.Add($t2); $null = $g.Children.Add($b)
+        $null = $C.ListeRecapChoix.Children.Add($g)
+    }
+    # Taille (mods + fichiers importés) et estimation FPS
+    $r = Get-ResumeSelection $Script:Composition.Selection
+    $octets = [double]$r.Octets
+    $nbImports = 0
+    foreach ($k in 'Reshade', 'Enb') {
+        if (-not $Script:Composition["$($k)Actif"]) { continue }
+        $nbImports++
+        $ch = Get-CheminImport ([string]$Script:Composition["$($k)Import"])
+        if ($ch -and [IO.File]::Exists($ch)) { $octets += (New-Object IO.FileInfo($ch)).Length }
+    }
+    $C.TxtTailleRecette.Text = if ($octets -gt 0) { Format-Taille $octets } else { '0 Mo' }
+    $C.TxtNiveauFps.Text = if ($r.Niveau) { $Script:LibellesImpactMod[$r.Niveau] } elseif ($r.Mods.Count -eq 0) { 'Aucun' } else { 'Non indiqué' }
+    $C.TxtFpsRecette.Text = if ($r.Mods.Count -eq 0 -and $nbImports -eq 0) { 'Jeu de base partout : choisis au moins un élément pour créer ton pack.' }
+                            elseif ($r.Mods.Count -eq 0) { 'Impact de ton ReShade ou de ton ENB non calculé.' }
+                            else { $r.TexteFps }
+    $ok = ($r.Mods.Count + $nbImports) -gt 0 -and $r.Conflits.Count -eq 0
+    $C.BtnEnregistrerRecette.IsEnabled = $ok
+    $C.BtnInstallerRecette.IsEnabled = $ok
     if ($C.TxtNomRecette.Text -ne [string]$Script:Composition.Nom) { $C.TxtNomRecette.Text = [string]$Script:Composition.Nom }
-    $C.TxtNbMods.Text = [string]$r.Mods.Count
-    $C.TxtTailleRecette.Text = if ($r.Taille) { $r.Taille } else { '0 Mo' }
-    $C.TxtNiveauFps.Text = if ($r.Niveau) { $Script:LibellesImpactMod[$r.Niveau] } else { 'Aucun' }
-    $couleur = if ($r.Niveau) { $Script:CouleursImpact[$r.Niveau] } else { '#F5F5F7' }
-    $C.TxtNiveauFps.Foreground = New-PinceauFige $couleur
-    $C.BarreFps.Value = [Math]::Min(30, $r.PerteFps)
-    $C.BarreFps.Foreground = New-PinceauFige $(if ($r.Niveau) { $couleur } else { '#3A3A3C' })
-    $C.TxtFpsRecette.Text = $r.TexteFps
-
-    # Message de conflit : dernier mod refusé, ou pack enregistré devenu incompatible
-    $msg = $Script:MessageConflit
-    if (-not $msg -and $r.Conflits.Count -gt 0) { $msg = Get-MessageConflit $r.Conflits[0].B @($r.Conflits[0].A) }
-    if (-not $msg -and $r.Manquants.Count -gt 0) { $msg = "$($r.Manquants.Count) mod(s) de ce pack ne sont plus dans le catalogue : ils seront retirés à l'enregistrement." }
-    $C.TxtConflit.Text = $msg
-    $C.AlerteConflit.Visibility = if ($msg) { 'Visible' } else { 'Collapsed' }
-
-    $C.ListeModsChoisis.Children.Clear()
-    foreach ($m in $r.Mods) {
-        $btn = New-Object Windows.Controls.Button
-        $btn.Style = $Script:Fenetre.FindResource('Lien')
-        $btn.Content = 'Retirer'; $btn.FontSize = 12
-        $btn.Tag = [string]$m.id
-        $btn.Add_Click({ param($s, $e) Switch-ModComposition ([string]$s.Tag) })
-        $ligne = New-Ligne ([string]$m.nom) (Get-MetaMod $m) $btn
-        $ligne.Margin = New-Object Windows.Thickness(0, 4, -6, 4)
-        $null = $C.ListeModsChoisis.Children.Add($ligne)
-    }
-    $C.TxtAucunMod.Visibility = if ($r.Mods.Count) { 'Collapsed' } else { 'Visible' }
-    $C.BtnViderRecette.IsEnabled = $sel.Count -gt 0
-    $C.BtnEnregistrerRecette.IsEnabled = $r.Mods.Count -gt 0 -and $r.Conflits.Count -eq 0
-    $C.BtnInstallerRecette.IsEnabled = $r.Mods.Count -gt 0 -and $r.Conflits.Count -eq 0
-
-    $infos = @()
-    if ($Script:Composition.Id) { $infos += "Modification d'un pack enregistré." }
-    if ($Script:Composition.Base) {
-        $bp = @(Get-PacksAvecMods | Where-Object { [string]$_.id -eq $Script:Composition.Base -or [string]$_.nom -eq $Script:Composition.Base }) | Select-Object -First 1
-        if ($bp) { $infos += "Basé sur « $((Split-NomPack ([string]$bp.nom)).Nom) »." }
-    }
-    $C.TxtInfoRecette.Text = $infos -join ' '
-    $C.TxtInfoRecette.Visibility = if ($infos.Count) { 'Visible' } else { 'Collapsed' }
 }
-
-function Open-RecetteDepuisPack($Pack) {
-    try { $r = New-RecetteDepuisPack $Pack } catch { $null = Show-Alerte 'Pack indisponible' $_.Exception.Message; return }
-    if (@($Script:Composition.Selection).Count -gt 0 -and
-        -not (Show-Alerte "Partir de « $($Pack.nom) » ?" 'Les mods cochés en ce moment seront remplacés par ceux de ce pack.' $true 'Continuer')) { return }
-    $Script:Composition = @{ Id = $null; Nom = [string]$r.nom; Selection = @($r.elements); Base = [string]$r.base }
-    $Script:MessageConflit = ''
-    Update-PageComposer
-}
-
 function Open-Recette([string]$Id) {
     $r = Get-Recette $Id
     if (-not $r) { return }
-    $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base }
+    # Ouvert sur le récap : on voit tout de suite ce qu'il contient
+    $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base
+        ReshadeImport = $r.reshade_import; ReshadeActif = [bool]$r.reshade_import; EnbImport = $r.enb_import; EnbActif = [bool]$r.enb_import
+        Etape = $Script:EtapesCreateur.Count }
     $Script:MessageConflit = ''
     Update-PageComposer
     $Script:C.PageComposer.ScrollToTop()
@@ -6358,6 +6570,8 @@ function Save-Composition {
     $r = if ($Script:Composition.Id) { Get-Recette $Script:Composition.Id } else { $null }
     if (-not $r) { $r = New-Recette $nom $el $Script:Composition.Base }
     $r.nom = $nom; $r.elements = $el
+    $r.reshade_import = if ($Script:Composition.ReshadeActif) { [string]$Script:Composition.ReshadeImport } else { '' }
+    $r.enb_import = if ($Script:Composition.EnbActif) { [string]$Script:Composition.EnbImport } else { '' }
     try { $r = Save-Recette $r } catch { $null = Show-Alerte 'Pack non enregistré' $_.Exception.Message; return $null }
     $info = "« $($r.nom) » est enregistré sur ce PC."
     if ($r.publiee) {
@@ -6365,7 +6579,7 @@ function Save-Composition {
         try { $r = Publish-Recette $r $true; $info += ' La version partagée dans Vos packs est à jour.'; $Script:PacksJoueurs = $null }
         catch { $null = Show-Alerte 'Version partagée pas mise à jour' ("Ton pack est enregistré sur ce PC, mais la version publiée n'a pas suivi : " + $_.Exception.Message) }
     }
-    $Script:Composition = @{ Id = $r.id; Nom = $r.nom; Selection = @($r.elements); Base = $r.base }
+    $Script:Composition.Id = $r.id; $Script:Composition.Nom = $r.nom; $Script:Composition.Selection = @($r.elements); $Script:Composition.Base = $r.base
     $Script:MessageConflit = ''
     Update-PageComposer
     $C.TxtInfoRecette.Text = $info
@@ -6378,7 +6592,7 @@ function Update-ListeRecettes {
     $C.ListeRecettes.Children.Clear()
     $liste = @(Get-MesRecettes)
     if ($liste.Count -eq 0) {
-        $null = $C.ListeRecettes.Children.Add((New-Ligne 'Aucun pack composé' 'Coche des mods puis « Enregistrer ».' $null))
+        $null = $C.ListeRecettes.Children.Add((New-Ligne 'Aucun pack créé' 'Fais tes choix étape par étape, puis « Enregistrer » sur le récap.' $null))
         return
     }
     $couches = @(Get-Couches $Script:CheminFiveM)
@@ -6388,7 +6602,8 @@ function Update-ListeRecettes {
         $k++
         $res = Get-ResumeSelection $r.elements
         $etat = Get-EtatRecette $r $couches
-        $sous = @("$($res.Mods.Count) mod$(if ($res.Mods.Count -gt 1) { 's' })")
+        $nbEl = $res.Mods.Count + @(Get-ImportsRecette $r).Count
+        $sous = @("$nbEl élément$(if ($nbEl -gt 1) { 's' })")
         if ($res.Taille) { $sous += $res.Taille }
         if ($res.Niveau) { $sous += 'FPS : ' + $Script:LibellesImpactMod[$res.Niveau] }
         switch ($etat) {
@@ -6948,7 +7163,7 @@ function Start-Interface {
             'BtnViderCache', 'ListeCache', 'TxtCacheTotal',
             'ListeCouches', 'BtnVanilla', 'TxtVanilla', 'BtnAnnulerDerniere', 'BtnToutRestaurer', 'TxtSauvRegl2', 'TxtSauvRegl2Sous', 'BtnRestaurerReglages',
             'ZoneProgression', 'Barre', 'TxtStatut', 'BtnDetails', 'ZoneLog', 'TxtLog',
-            'CarteInstalle', 'CarteProgression', 'TxtProgTitre', 'TxtProgNom', 'TxtEta',
+            'CarteInstalle', 'CarteProgression', 'TxtProgTitre', 'TxtProgNom', 'TxtEta', 'BtnArreter',
             'Voile', 'LogoAlerte', 'AlerteTitre', 'AlerteMessage', 'AlerteNon', 'AlerteOui',
             'ZoneQuantV', 'ListeOptionsQuantV', 'TxtNoteImport',
             'ZoneComparateur', 'Comparateur', 'CompAvant', 'CompApres', 'CompTrait', 'CompPoignee', 'CompPiste', 'CompOnglets',
@@ -6962,9 +7177,9 @@ function Start-Interface {
             'TutoTexte', 'TutoPiste', 'TutoRemplissage', 'TutoPasser', 'TutoPrecedent', 'TutoSuivant',
             'TxtArchives', 'TxtArchivesSous', 'BtnViderArchives',
             'ZoneCommande', 'TxtCmdAmbiance', 'SegCmdStyle', 'SegCmdFps', 'TxtCmdMessage', 'TxtCmdInfo', 'BtnCommander',
-            'PageComposer', 'ZonePartirPack', 'ListePacksBase', 'TxtPacksBase', 'ListeModsCatalogue', 'TxtCatalogueVide', 'TxtNomRecette',
-            'TxtNbMods', 'TxtTailleRecette', 'TxtNiveauFps', 'BarreFps', 'TxtFpsRecette', 'AlerteConflit', 'TxtConflit', 'ListeModsChoisis',
-            'TxtAucunMod', 'BtnViderRecette', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes',
+            'PageComposer', 'ListeEtapesCreateur', 'TxtEtapeKicker', 'TxtEtapeTitre', 'ZoneChoix', 'ListeChoixCreateur', 'TxtCatalogueVide',
+            'ZoneRecap', 'ListeRecapChoix', 'TxtNomRecette', 'TxtTailleRecette', 'TxtNiveauFps', 'TxtFpsRecette', 'AlerteConflit', 'TxtConflit',
+            'BtnEtapePrec', 'BtnEtapeSuiv', 'BtnEnregistrerRecette', 'BtnInstallerRecette', 'TxtInfoRecette', 'ListeRecettes',
             'ZonePacksPerso', 'ListePacksPerso', 'TxtPacksCustom', 'PageBientot', 'FondBientot', 'ZonePacksJoueurs', 'BtnComposerCommu', 'ListePacksJoueurs', 'TxtPacksJoueurs'
     foreach ($n in $noms) { $Script:C[$n] = $win.FindName($n) }
     $C = $Script:C
@@ -7235,6 +7450,13 @@ function Start-Interface {
     })
 
     # ---- Page sauvegardes
+    $C.BtnArreter.Add_Click({
+        if (-not $Script:ArretPossible) { return }
+        if (Show-Alerte 'Arrêter le téléchargement ?' 'Rien ne sera installé. Ce qui est déjà téléchargé est gardé : tu pourras reprendre plus tard sans tout retélécharger.' $true 'Arrêter' 'Continuer') {
+            $Script:DemandeArret = $true
+            $Script:C.TxtStatut.Text = 'Arrêt du téléchargement…'
+        }
+    })
     $C.BtnAnnulerDerniere.Add_Click({
         $couches = @(Get-Couches $Script:CheminFiveM)
         if ($couches.Count -eq 0) { return }
@@ -7277,7 +7499,8 @@ function Start-Interface {
     # ---- Composer mon pack
     Reset-Composition
     $C.TxtNomRecette.Add_TextChanged({ $Script:Composition.Nom = $Script:C.TxtNomRecette.Text })
-    $C.BtnViderRecette.Add_Click({ $Script:Composition.Selection = @(); $Script:MessageConflit = ''; Update-PageComposer })
+    $C.BtnEtapePrec.Add_Click({ Set-EtapeCreateur ([int]$Script:Composition.Etape - 1) })
+    $C.BtnEtapeSuiv.Add_Click({ Set-EtapeCreateur ([int]$Script:Composition.Etape + 1) })
     $C.BtnEnregistrerRecette.Add_Click({ $null = Save-Composition })
     $C.BtnInstallerRecette.Add_Click({ $r = Save-Composition; if ($r) { Start-InstallRecette $r } })
     $C.BtnComposerCommu.Add_Click({ Select-Outil 'PageComposer' })

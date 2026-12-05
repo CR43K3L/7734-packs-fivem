@@ -148,7 +148,7 @@ Test-Que 'modifier le même pack (même id)' {
 }
 Test-Que 'refus : sans nom, vide, mods incompatibles' {
     (Get-Erreur { Save-Recette (New-Recette ' ' @('el-arbres')) }) -like '*nom*' -and
-    (Get-Erreur { Save-Recette (New-Recette 'Vide' @()) }) -like '*au moins un mod*' -and
+    (Get-Erreur { Save-Recette (New-Recette 'Vide' @()) }) -like '*au moins un élément*' -and
     (Get-Erreur { Save-Recette (New-Recette 'Bug' @('el-routes-hd', 'el-routes-lite')) }) -like '*ne peut pas aller avec*' -and
     @(Get-MesRecettes).Count -eq 1
 }

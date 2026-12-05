@@ -379,7 +379,8 @@ function Set-NouveautesPack($Pack, [string]$Texte) {
 # Les mods un par un ; un pack deviendra une liste de ces éléments. Comme pour mes packs, les infos sont publiques
 # dans packs.json (« catalogue ») mais les liens Google Drive restent sur le serveur, sous l'identifiant « el-… ».
 
-$Script:CategoriesDefaut = @('Routes', 'Arbres et végétation', 'Stations essence', 'Bâtiments', 'Lumières', 'Météo et ciel', 'Eau', 'Effets', 'Panneaux', 'Textures', 'ReShade', 'ENB')
+# Catégories = étapes de « Créer votre pack » dans l'appli (mêmes noms que $Script:EtapesCreateur)
+$Script:CategoriesDefaut = @('Arbres', 'Végétation', 'Route', 'Lampadaires', 'Ciel', 'Plage', 'Eau', 'Sang (BloodFX)', 'ReShade', 'ENB')
 $Script:LibellesImpact = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd' }
 
 function Set-IdElement($El) {
@@ -523,15 +524,16 @@ if ($SansInterface) { return }
 $Script:Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="7734 Studio" Width="1400" Height="880"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" AllowsTransparency="False" Background="#05070D"
         ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI Variable Display, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Window.Resources>
     <SolidColorBrush x:Key="Accent" Color="#FF375F"/>
-    <SolidColorBrush x:Key="Carte" Color="#2C2C2E"/>
+    <SolidColorBrush x:Key="Carte" Color="#121624"/>
     <SolidColorBrush x:Key="Texte" Color="#F5F5F7"/>
-    <SolidColorBrush x:Key="Texte2" Color="#98989F"/>
+    <SolidColorBrush x:Key="Texte2" Color="#A3A9BD"/>
     <FontFamily x:Key="Icones">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
     <Style x:Key="Pilule" TargetType="Button">
@@ -558,10 +560,10 @@ $Script:Xaml = @'
       </Setter>
     </Style>
     <Style x:Key="Secondaire" TargetType="Button" BasedOn="{StaticResource Pilule}">
-      <Setter Property="Background" Value="#3A3A3C"/>
+      <Setter Property="Background" Value="#232838"/>
     </Style>
     <Style x:Key="Icone" TargetType="Button" BasedOn="{StaticResource Pilule}">
-      <Setter Property="Background" Value="#3A3A3C"/>
+      <Setter Property="Background" Value="#232838"/>
       <Setter Property="FontFamily" Value="{StaticResource Icones}"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Padding" Value="11,8"/>
@@ -600,7 +602,7 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="TextBox">
-            <Border x:Name="b" CornerRadius="8" Background="#1C1C1E" BorderBrush="#3A3A3C" BorderThickness="1">
+            <Border x:Name="b" CornerRadius="8" Background="#0B0E17" BorderBrush="#232838" BorderThickness="1">
               <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -613,18 +615,19 @@ $Script:Xaml = @'
     <Style x:Key="Etiquette" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#98989F"/>
+      <Setter Property="Foreground" Value="#A3A9BD"/>
       <Setter Property="Margin" Value="2,16,0,6"/>
     </Style>
     <Style x:Key="Aide" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="#8E8E93"/>
+      <Setter Property="Foreground" Value="#7D849A"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
       <Setter Property="Margin" Value="2,6,0,0"/>
       <Setter Property="LineHeight" Value="17"/>
     </Style>
     <Style x:Key="Titre" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="26"/>
+      <Setter Property="FontFamily" Value="Bahnschrift"/>
+      <Setter Property="FontSize" Value="40"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="#F5F5F7"/>
     </Style>
@@ -638,8 +641,8 @@ $Script:Xaml = @'
           <ControlTemplate TargetType="RadioButton">
             <Border x:Name="b" CornerRadius="6" Padding="12,5" Margin="1" Background="Transparent"><ContentPresenter HorizontalAlignment="Center"/></Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
-              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#232A3C"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#34405E"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -655,10 +658,10 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ToggleButton">
-            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#3A3A3C" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
+            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#232838" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
-              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#636366"/><Setter TargetName="b" Property="BorderBrush" Value="#8E8E93"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#232A3C"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#34405E"/><Setter TargetName="b" Property="BorderBrush" Value="#7D849A"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -668,9 +671,9 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ToggleButton">
-            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#3A3A3C" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
+            <Border x:Name="b" CornerRadius="14" Padding="12,5" Background="#232838" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center"/></Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#48484A"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#232A3C"/></Trigger>
               <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#55FF453A"/><Setter TargetName="b" Property="BorderBrush" Value="#FF453A"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -682,7 +685,7 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
-            <Border x:Name="piste" Width="46" Height="28" CornerRadius="14" Background="#48484A">
+            <Border x:Name="piste" Width="46" Height="28" CornerRadius="14" Background="#232A3C">
               <Ellipse x:Name="bouton" Width="24" Height="24" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -704,7 +707,7 @@ $Script:Xaml = @'
           <ControlTemplate TargetType="ListBoxItem">
             <Border x:Name="b" CornerRadius="8" Padding="10,7" Margin="0,1" Background="Transparent"><ContentPresenter/></Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#262628"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#161B2A"/></Trigger>
               <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -731,8 +734,8 @@ $Script:Xaml = @'
       <Setter Property="Background">
         <Setter.Value>
           <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-            <GradientStop Color="#F0333337" Offset="0"/>
-            <GradientStop Color="#F0232326" Offset="1"/>
+            <GradientStop Color="#EB161B2A" Offset="0"/>
+            <GradientStop Color="#EB0C0F1A" Offset="1"/>
           </LinearGradientBrush>
         </Setter.Value>
       </Setter>
@@ -751,8 +754,8 @@ $Script:Xaml = @'
       <Setter Property="Background">
         <Setter.Value>
           <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-            <GradientStop Color="#E83A3A3F" Offset="0"/>
-            <GradientStop Color="#E8222225" Offset="1"/>
+            <GradientStop Color="#F01A2031" Offset="0"/>
+            <GradientStop Color="#F00C0F1A" Offset="1"/>
           </LinearGradientBrush>
         </Setter.Value>
       </Setter>
@@ -773,22 +776,48 @@ $Script:Xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="b" CornerRadius="19" Padding="15,8" Margin="1,0" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-              <ContentPresenter/>
+            <Grid x:Name="b" Margin="11,0" Background="Transparent" Opacity="0.62">
+              <ContentPresenter Margin="0,8,0,10"/>
+              <Border x:Name="trait" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Background="{StaticResource Accent}" Visibility="Hidden">
+                <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="0" Opacity="0.9" Color="White"/></Border.Effect>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.9"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="b" Property="Opacity" Value="1"/>
+                <Setter TargetName="trait" Property="Visibility" Value="Visible"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="BoutonFenetre" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#D9FFFFFF"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="f" Width="40" Height="40" CornerRadius="20" Background="#33000000" BorderBrush="#1FFFFFFF" BorderThickness="1">
+              <TextBlock x:Name="t" Text="{TemplateBinding Content}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                         Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#14FFFFFF"/></Trigger>
-              <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="b" Property="Background">
-                  <Setter.Value>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                      <GradientStop Color="#3DFFFFFF" Offset="0"/>
-                      <GradientStop Color="#17FFFFFF" Offset="1"/>
-                    </LinearGradientBrush>
-                  </Setter.Value>
-                </Setter>
-                <Setter TargetName="b" Property="BorderBrush" Value="#38FFFFFF"/>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="f" Property="Background" Value="#26FFFFFF"/>
+                <Setter TargetName="t" Property="Foreground" Value="White"/>
               </Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsMouseOver" Value="True"/>
+                  <Condition Property="Tag" Value="fermer"/>
+                </MultiTrigger.Conditions>
+                <Setter TargetName="f" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="f" Property="BorderBrush" Value="{StaticResource Accent}"/>
+              </MultiTrigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="f" Property="Opacity" Value="0.8"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -814,13 +843,26 @@ $Script:Xaml = @'
     </Style>
   </Window.Resources>
 
-  <Border Margin="18" CornerRadius="14" Background="#1C1C1E" BorderBrush="#3A3A3C" BorderThickness="1">
-    <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.55"/></Border.Effect>
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0,0,0,1" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </shell:WindowChrome.WindowChrome>
+
+  <Border Background="#05070D">
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="0"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
+      <!-- Halo de la couleur 7734 en haut de l'écran -->
+      <Border Grid.ColumnSpan="2" IsHitTestVisible="False">
+        <Border.Background>
+          <RadialGradientBrush Center="0.5,0" GradientOrigin="0.5,0" RadiusX="0.75" RadiusY="0.6">
+            <GradientStop Color="#2EFF375F" Offset="0"/>
+            <GradientStop Color="#0DFF375F" Offset="0.55"/>
+            <GradientStop Color="#00FF375F" Offset="1"/>
+          </RadialGradientBrush>
+        </Border.Background>
+      </Border>
 
       <!-- Barre latérale -->
       <Border Grid.Column="0" Visibility="Collapsed">
@@ -842,7 +884,6 @@ $Script:Xaml = @'
           <Grid Margin="0,0,0,14">
             <StackPanel>
               <TextBlock Text="Packs" Style="{StaticResource Titre}"/>
-              <TextBlock Text="Clique sur une affiche pour modifier le pack. Les joueurs voient les changements à leur prochain lancement après « Publier »." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
               <Button x:Name="BtnPackHaut" Style="{StaticResource Icone}" Content="&#xE76B;" ToolTip="Vers la gauche"/>
@@ -858,7 +899,7 @@ $Script:Xaml = @'
               <DataTemplate>
                 <StackPanel Width="130">
                   <Grid Height="150">
-                    <Border CornerRadius="14" Background="#2C2C2E"/>
+                    <Border CornerRadius="14" Background="#121624"/>
                     <Border CornerRadius="14">
                       <Border.Background><ImageBrush ImageSource="{Binding _apercu}" Stretch="UniformToFill"/></Border.Background>
                     </Border>
@@ -867,12 +908,12 @@ $Script:Xaml = @'
                       <TextBlock Text="PERSO" FontSize="10" FontWeight="Bold" Foreground="#8EB4FF"/>
                     </Border>
                     <!-- Sortie programmée ou brouillon : caché aux joueurs jusque-là -->
-                    <Border x:Name="PastilleSortie" CornerRadius="7" Padding="7,2,7,3" Background="#E61C1C1E" BorderBrush="#FF9F0A" BorderThickness="1" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Top">
+                    <Border x:Name="PastilleSortie" CornerRadius="7" Padding="7,2,7,3" Background="#E60B0E17" BorderBrush="#FF9F0A" BorderThickness="1" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Top">
                       <TextBlock Text="{Binding _sortie}" FontSize="10" FontWeight="Bold" Foreground="#FFB340"/>
                     </Border>
                   </Grid>
                   <TextBlock Text="{Binding nom}" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" TextTrimming="CharacterEllipsis" Margin="2,8,0,0"/>
-                  <TextBlock Text="{Binding taille}" FontSize="11" Foreground="#98989F" Margin="2,1,0,0"/>
+                  <TextBlock Text="{Binding taille}" FontSize="11" Foreground="#A3A9BD" Margin="2,1,0,0"/>
                 </StackPanel>
                 <DataTemplate.Triggers>
                   <DataTrigger Binding="{Binding perso}" Value="True"><Setter TargetName="Pastille" Property="Visibility" Value="Visible"/></DataTrigger>
@@ -889,7 +930,7 @@ $Script:Xaml = @'
                 <StackPanel>
                   <TextBlock Text="Sortie" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Texte}"/>
                   <TextBlock Text="Prépare le pack à l'avance et publie quand tu veux : il reste caché aux joueurs jusqu'à sa sortie, puis apparaît tout seul (avec une notification)." FontSize="11" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                  <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left" Margin="0,10,0,0">
+                  <Border CornerRadius="8" Background="#232838" Padding="2" HorizontalAlignment="Left" Margin="0,10,0,0">
                     <StackPanel x:Name="SegSortie" Orientation="Horizontal">
                       <RadioButton Style="{StaticResource Segment}" GroupName="sortie" Content="Maintenant" Tag="maintenant"/>
                       <RadioButton Style="{StaticResource Segment}" GroupName="sortie" Content="Brouillon" Tag="brouillon"/>
@@ -930,7 +971,7 @@ $Script:Xaml = @'
                   <StackPanel x:Name="ZoneProprietaires" Visibility="Collapsed" Margin="0,12,0,0">
                     <TextBlock Text="Identifiants Discord autorisés" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
                     <TextBox x:Name="TxtProprietaires" Style="{StaticResource Champ}"/>
-                    <TextBlock Style="{StaticResource Aide}" Text="Séparés par des virgules. La personne trouve son identifiant dans 7734 : carte compte en bas à gauche, « Copier mon ID Discord »."/>
+                    <TextBlock Style="{StaticResource Aide}" Text="Séparés par des virgules. Sur Discord : Paramètres &gt; Avancés &gt; Mode développeur, puis clic droit sur le profil de la personne &gt; Copier l'identifiant."/>
                   </StackPanel>
                 </StackPanel>
               </Border>
@@ -973,7 +1014,7 @@ $Script:Xaml = @'
               <StackPanel Width="190" HorizontalAlignment="Left">
                 <Border x:Name="ImgCouv" Height="110" CornerRadius="10" Style="{StaticResource Verre}"/>
                 <TextBlock Text="Couverture (carrée)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Texte}" Margin="2,6,0,0"/>
-                <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                <StackPanel Orientation="Horizontal"><Button x:Name="BtnCouv" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnCouvX" Style="{StaticResource Lien}" Foreground="#A3A9BD" Content="Retirer"/></StackPanel>
               </StackPanel>
 
               <TextBlock Text="Comparaisons avant / après" Style="{StaticResource Etiquette}"/>
@@ -987,7 +1028,7 @@ $Script:Xaml = @'
               <TextBlock Style="{StaticResource Aide}" Text="Plusieurs images à la fois possibles. Elles défilent dans un carrousel sur la page du pack."/>
 
               <TextBlock Text="Impact sur les FPS" Style="{StaticResource Etiquette}"/>
-              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+              <Border CornerRadius="8" Background="#232838" Padding="2" HorizontalAlignment="Left">
                 <StackPanel x:Name="SegPerf" Orientation="Horizontal">
                   <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Non indiqué" Tag=""/>
                   <RadioButton Style="{StaticResource Segment}" GroupName="perf" Content="Léger" Tag="leger"/>
@@ -998,7 +1039,7 @@ $Script:Xaml = @'
               <TextBlock Style="{StaticResource Aide}" Text="Badge affiché sur la page du pack. Si « Moyen » ou « Lourd » et que le joueur a une carte ancienne (GTX 10xx ou moins), l'appli le prévient."/>
 
               <TextBlock Text="Réglages graphiques du pack" Style="{StaticResource Etiquette}"/>
-              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+              <Border CornerRadius="8" Background="#232838" Padding="2" HorizontalAlignment="Left">
                 <StackPanel x:Name="SegReglages" Orientation="Horizontal">
                   <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Aucun" Tag=""/>
                   <RadioButton Style="{StaticResource Segment}" GroupName="reglages" Content="Performance" Tag="Performance"/>
@@ -1012,7 +1053,7 @@ $Script:Xaml = @'
 
               <TextBlock Text="Couleur du pack" Style="{StaticResource Etiquette}"/>
               <StackPanel Orientation="Horizontal">
-                <Border x:Name="ApercuCouleur" Width="40" Height="40" CornerRadius="10" Background="#3A3A3C"/>
+                <Border x:Name="ApercuCouleur" Width="40" Height="40" CornerRadius="10" Background="#232838"/>
                 <TextBox x:Name="TxtCouleur" Style="{StaticResource Champ}" Width="130" Margin="10,0,0,0" VerticalAlignment="Center"/>
                 <Button x:Name="BtnCouleurAuto" Style="{StaticResource Lien}" Content="Automatique" VerticalAlignment="Center" Margin="8,0,0,0"/>
               </StackPanel>
@@ -1027,7 +1068,6 @@ $Script:Xaml = @'
           <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
             <TextBlock Text="Actualités" Style="{StaticResource Titre}"/>
-            <TextBlock Text="Elles s'affichent dans l'onglet Communauté de l'appli, avec un badge « Nouveau »." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
           </StackPanel>
           <DockPanel Grid.Row="1" Margin="0,0,18,0">
             <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
@@ -1070,7 +1110,7 @@ $Script:Xaml = @'
             </Grid>
             <TextBlock Text="Sortie" Style="{StaticResource Etiquette}"/>
             <StackPanel Orientation="Horizontal">
-              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" VerticalAlignment="Center">
+              <Border CornerRadius="8" Background="#232838" Padding="2" VerticalAlignment="Center">
                 <StackPanel x:Name="SegSortieActu" Orientation="Horizontal">
                   <RadioButton Style="{StaticResource Segment}" GroupName="sortieactu" Content="Maintenant" Tag="maintenant"/>
                   <RadioButton Style="{StaticResource Segment}" GroupName="sortieactu" Content="Brouillon" Tag="brouillon"/>
@@ -1090,7 +1130,7 @@ $Script:Xaml = @'
           <Grid.ColumnDefinitions><ColumnDefinition Width="290"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,16">
             <TextBlock Text="Catalogue" Style="{StaticResource Titre}"/>
-            <TextBlock x:Name="TxtCatResume" Text="Tes mods un par un (routes, arbres, stations essence…). Ils serviront à composer les packs dans l'appli 2.0." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
+            <TextBlock x:Name="TxtCatResume" Text="Un mod par choix : chaque catégorie est une étape de « Créer votre pack » dans l'appli." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
           </StackPanel>
           <DockPanel Grid.Row="1" Margin="0,0,18,0">
             <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
@@ -1149,7 +1189,7 @@ $Script:Xaml = @'
                 </StackPanel>
               </Grid>
               <TextBlock Text="Impact sur les FPS" Style="{StaticResource Etiquette}"/>
-              <Border CornerRadius="8" Background="#3A3A3C" Padding="2" HorizontalAlignment="Left">
+              <Border CornerRadius="8" Background="#232838" Padding="2" HorizontalAlignment="Left">
                 <StackPanel x:Name="SegElImpact" Orientation="Horizontal">
                   <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Non indiqué" Tag=""/>
                   <RadioButton Style="{StaticResource Segment}" GroupName="elimpact" Content="Léger" Tag="leger"/>
@@ -1161,7 +1201,7 @@ $Script:Xaml = @'
               <TextBlock Text="Image" Style="{StaticResource Etiquette}"/>
               <StackPanel Width="190" HorizontalAlignment="Left">
                 <Border x:Name="ImgEl" Height="110" CornerRadius="10" Style="{StaticResource Verre}"/>
-                <StackPanel Orientation="Horizontal"><Button x:Name="BtnElImage" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnElImageX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                <StackPanel Orientation="Horizontal"><Button x:Name="BtnElImage" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnElImageX" Style="{StaticResource Lien}" Foreground="#A3A9BD" Content="Retirer"/></StackPanel>
               </StackPanel>
               <TextBlock Text="Incompatible avec" Style="{StaticResource Etiquette}"/>
               <WrapPanel x:Name="PnlElIncompat"/>
@@ -1175,7 +1215,6 @@ $Script:Xaml = @'
         <ScrollViewer x:Name="PageSondage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="28,0,28,24">
             <TextBlock Text="Sondage" Style="{StaticResource Titre}"/>
-            <TextBlock Text="Une question pour choisir vos prochains packs. Les joueurs votent en un clic dans l'onglet Communauté." FontSize="13" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"/>
 
             <Border x:Name="CarteActuel" CornerRadius="14" Style="{StaticResource Verre}" Padding="18,14" Margin="0,18,0,0">
               <Grid>
@@ -1224,7 +1263,6 @@ $Script:Xaml = @'
         <ScrollViewer x:Name="PageUne" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="28,0,28,24">
             <TextBlock Text="À la une" Style="{StaticResource Titre}"/>
-            <TextBlock Text="La page d'accueil de l'appli : le pack du mois et le compte à rebours jusqu'au prochain." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
 
             <TextBlock Text="PACK DU MOIS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,14">
@@ -1254,8 +1292,8 @@ $Script:Xaml = @'
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Text="Image teaser (floutée)" Style="{StaticResource Etiquette}" Margin="2,0,0,6"/>
-                  <Border x:Name="ImgTeaser" Height="130" CornerRadius="10" Background="#1C1C1E"/>
-                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnTeaser" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnTeaserX" Style="{StaticResource Lien}" Foreground="#98989F" Content="Retirer"/></StackPanel>
+                  <Border x:Name="ImgTeaser" Height="130" CornerRadius="10" Background="#0B0E17"/>
+                  <StackPanel Orientation="Horizontal"><Button x:Name="BtnTeaser" Style="{StaticResource Lien}" Content="Choisir…"/><Button x:Name="BtnTeaserX" Style="{StaticResource Lien}" Foreground="#A3A9BD" Content="Retirer"/></StackPanel>
                   <TextBlock Style="{StaticResource Aide}" Text="Floutée dans l'appli : on devine l'ambiance sans tout dévoiler."/>
                 </StackPanel>
               </Grid>
@@ -1269,7 +1307,6 @@ $Script:Xaml = @'
             <Grid>
               <StackPanel>
                 <TextBlock Text="Statistiques" Style="{StaticResource Titre}"/>
-                <TextBlock Text="Téléchargements de l'appli (comptés par GitHub) et résultats du sondage." FontSize="13" Foreground="{StaticResource Texte2}" Margin="0,3,0,0"/>
               </StackPanel>
               <Button x:Name="BtnStatsActualiser" Style="{StaticResource Secondaire}" Content="Actualiser" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             </Grid>
@@ -1303,7 +1340,7 @@ $Script:Xaml = @'
             <TextBlock Text="Réglages" Style="{StaticResource Titre}"/>
             <TextBlock Text="Discord" Style="{StaticResource Etiquette}" Margin="2,20,0,6"/>
             <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
-            <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais). Le bouton « Rejoindre le Discord » apparaît dans l'onglet Communauté."/>
+            <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais)."/>
 
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0" Visibility="Collapsed">
               <Grid>
@@ -1324,7 +1361,7 @@ $Script:Xaml = @'
                 <TextBlock Text="Clé admin" Style="{StaticResource Etiquette}"/>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <PasswordBox x:Name="TxtCleAdmin" Background="#2C2C2E" Foreground="#F5F5F7" BorderThickness="0" Padding="12,9" FontSize="13"/>
+                  <PasswordBox x:Name="TxtCleAdmin" Background="#121624" Foreground="#F5F5F7" BorderThickness="0" Padding="12,9" FontSize="13"/>
                   <Button x:Name="BtnTesterServeur" Grid.Column="1" Style="{StaticResource Secondaire}" Content="Tester" Margin="10,0,0,0"/>
                 </Grid>
                 <TextBlock x:Name="TxtServeurInfo" Style="{StaticResource Aide}" Text="Gardée seulement sur ce PC (jamais publiée sur GitHub). C'est la valeur CLE_ADMIN du Worker."/>
@@ -1354,36 +1391,29 @@ $Script:Xaml = @'
         </ScrollViewer>
       </Grid>
 
-      <!-- En-tête (design Cinéma) : feux et logo à gauche, navigation au centre, publication à droite -->
-      <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="22,24,0,0">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Button x:Name="BtnFermer" Style="{StaticResource Feu}" Background="#FF5F57"/>
-            <Button x:Name="BtnReduire" Style="{StaticResource Feu}" Background="#FEBC2E" Margin="8,0,0,0"/>
-            <Button Style="{StaticResource Feu}" Background="#48484A" Margin="8,0,0,0"/>
-          </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
-            <Border x:Name="Logo" Width="46" Height="46" CornerRadius="11" Background="#2C2C2E"/>
-            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-              <TextBlock Text="Studio" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
-              <TextBlock Text="Gestion de l'appli 7734" FontSize="12" Foreground="{StaticResource Texte2}"/>
-            </StackPanel>
-          </StackPanel>
+      <!-- En-tête (design Cinéma) : logo à gauche, menu au centre, publication et boutons de fenêtre à droite -->
+      <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="28,22,0,0">
+        <Border x:Name="Logo" Width="46" Height="46" CornerRadius="12" Background="#121624" VerticalAlignment="Center"/>
+        <TextBlock Text="Studio" FontFamily="Bahnschrift" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Texte}" VerticalAlignment="Center" Margin="12,0,0,0"/>
       </StackPanel>
-      <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0" CornerRadius="24" Padding="5" Style="{StaticResource VerreFort}">
+      <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,24,0,0">
         <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource PiluleNav}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
             <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{Binding Icone}" FontFamily="{StaticResource Icones}" FontSize="14" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                  <TextBlock Text="{Binding Nom}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
-                </StackPanel>
+                <TextBlock Text="{Binding Nom}" FontSize="15" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center">
+                  <TextBlock.Effect><DropShadowEffect BlurRadius="12" ShadowDepth="0" Opacity="0.8" Color="Black"/></TextBlock.Effect>
+                </TextBlock>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
       </Border>
+      <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,25,22,0" Orientation="Horizontal">
+        <Button x:Name="BtnReduire" Style="{StaticResource BoutonFenetre}" Content="&#xE921;" ToolTip="Réduire"/>
+        <Button x:Name="BtnFermer" Style="{StaticResource BoutonFenetre}" Tag="fermer" Content="&#xE8BB;" ToolTip="Fermer" Margin="6,0,0,0"/>
+      </StackPanel>
       <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top">
-        <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,22,0" CornerRadius="24" Padding="16,7,7,7" Style="{StaticResource VerreFort}">
+        <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,21,116,0" CornerRadius="24" Padding="16,5,5,5" Style="{StaticResource VerreFort}">
             <StackPanel Orientation="Horizontal">
               <Ellipse x:Name="PointEtat" Width="9" Height="9" Fill="#30D158" VerticalAlignment="Center"/>
               <StackPanel Margin="9,0,14,0" VerticalAlignment="Center">
@@ -1396,8 +1426,8 @@ $Script:Xaml = @'
       </Border>
 
       <!-- Alerte -->
-      <Border x:Name="Voile" Grid.ColumnSpan="2" CornerRadius="13" Background="#A6000000" Visibility="Collapsed">
-        <Border Width="360" CornerRadius="14" Background="#2C2C2E" BorderBrush="#48484A" BorderThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="22,22,22,18">
+      <Border x:Name="Voile" Grid.ColumnSpan="2" Background="#B3000000" Visibility="Collapsed">
+        <Border Width="380" CornerRadius="18" Style="{StaticResource VerreFort}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,24,24,20">
           <StackPanel>
             <TextBlock x:Name="AlerteTitre" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Texte}" TextAlignment="Center" TextWrapping="Wrap"/>
             <TextBlock x:Name="AlerteMessage" FontSize="12.5" Foreground="{StaticResource Texte2}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="18"/>
@@ -1438,7 +1468,7 @@ function Invoke-Rafraichir { $Script:Fenetre.Dispatcher.Invoke([Action]{ }, [Win
 
 function Set-Image($Bordure, [string]$Valeur) {
     $chemin = Get-CheminImageLocal $Valeur
-    $Bordure.Background = if ($chemin) { New-ImageBrush $chemin 400 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E')) }
+    $Bordure.Background = if ($chemin) { New-ImageBrush $chemin 400 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#121624')) }
 }
 
 function Update-EtatPublication {
@@ -1691,7 +1721,7 @@ function Update-ListeElements($Choisi) {
     elseif ($Script:ListeElements.Count) { $C.LstElements.SelectedIndex = 0 }
     $n = $Script:ListeElements.Count
     $nc = @($Script:ListeElements | ForEach-Object { ([string]$_.categorie).Trim().ToLower() } | Where-Object { $_ } | Sort-Object -Unique).Count
-    $C.TxtCatResume.Text = if ($n) { "$n mod$(if ($n -gt 1) { 's' }) dans $nc catégorie$(if ($nc -gt 1) { 's' }). Ils serviront à composer les packs dans l'appli 2.0." } else { 'Tes mods un par un (routes, arbres, stations essence…). Ils serviront à composer les packs dans l''appli 2.0.' }
+    $C.TxtCatResume.Text = if ($n) { "$n mod$(if ($n -gt 1) { 's' }) dans $nc catégorie$(if ($nc -gt 1) { 's' }). Chaque catégorie est une étape de « Créer votre pack »." } else { 'Un mod par choix : chaque catégorie est une étape de « Créer votre pack » dans l''appli.' }
     Show-ElementForm
 }
 
@@ -1826,7 +1856,7 @@ function Update-ApercuCouleur {
     $t = $C.TxtCouleur.Text.Trim()
     $C.ApercuCouleur.Background = if ($t -match '^#[0-9A-Fa-f]{6}$') {
         New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($t))
-    } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
+    } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#232838')) }
 }
 
 function Show-GalerieStudio {
@@ -1841,7 +1871,7 @@ function Show-GalerieStudio {
         $b = New-Object Windows.Controls.Border
         $b.CornerRadius = 8
         $chemin = Get-CheminImageLocal ([string]$url)
-        $b.Background = if ($chemin) { New-ImageBrush $chemin 240 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E')) }
+        $b.Background = if ($chemin) { New-ImageBrush $chemin 240 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#121624')) }
         $x = New-Object Windows.Controls.Button
         $x.Style = $Script:Fenetre.FindResource('Icone')
         $x.Content = [string][char]0xE711
@@ -1936,7 +1966,7 @@ function New-VignetteComparaison([string]$Url, [string]$Libelle, [string]$Tag) {
     $b = New-Object Windows.Controls.Border
     $b.CornerRadius = 8
     $chemin = Get-CheminImageLocal $Url
-    $b.Background = if ($chemin) { New-ImageBrush $chemin 260 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C')) }
+    $b.Background = if ($chemin) { New-ImageBrush $chemin 260 } else { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#232838')) }
     $pastille = New-Object Windows.Controls.Border
     $pastille.CornerRadius = 5; $pastille.Padding = New-Object Windows.Thickness(6, 2, 6, 2)
     $pastille.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#B3000000'))
@@ -1971,7 +2001,7 @@ function Show-ComparaisonsStudio {
         $scene = $liste[$i]
         $carte = New-Object Windows.Controls.Border
         $carte.CornerRadius = 10; $carte.Padding = New-Object Windows.Thickness(8); $carte.Margin = New-Object Windows.Thickness(0, 0, 0, 8)
-        $carte.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#2C2C2E'))
+        $carte.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#121624'))
         $g = New-Object Windows.Controls.Grid
         foreach ($w in '128', '8', '128', '12', '*', 'Auto') {
             $cd = New-Object Windows.Controls.ColumnDefinition
@@ -1998,7 +2028,7 @@ function Show-ComparaisonsStudio {
         })
         $aide = New-Object Windows.Controls.TextBlock
         $aide.FontSize = 11; $aide.Margin = New-Object Windows.Thickness(2, 4, 0, 0)
-        $aide.Foreground = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#98989F'))
+        $aide.Foreground = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#A3A9BD'))
         $aide.Text = if (-not ($scene.avant -and $scene.apres)) { 'Il manque une des deux captures : cette comparaison est masquée.' } else { "Nom de l'onglet (vide = « Scène $($i + 1) »)" }
         $null = $infos.Children.Add($tb); $null = $infos.Children.Add($aide)
 
@@ -2048,7 +2078,7 @@ function Show-Une {
         $rb = New-Object Windows.Controls.RadioButton
         $rb.Style = $style; $rb.GroupName = 'une'; $rb.Content = [string]$p.nom; $rb.Tag = [string]$p.nom
         $rb.Margin = New-Object Windows.Thickness(0, 0, 6, 6)
-        $rb.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+        $rb.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#232838'))
         $rb.IsChecked = ($une -and [string]$une.pack -eq [string]$p.nom)
         # Choix manuel daté : il l'emporte sur un pack « à la une à sa sortie » sorti avant ce choix
         $rb.Add_Checked({ param($s, $e) if (-not $Script:Chargement) { Set-ObjetCfg 'a_la_une' 'pack' ([string]$s.Tag); Set-ObjetCfg 'a_la_une' 'date' (ConvertTo-SortieIso (Get-Date)) } })
@@ -2143,7 +2173,7 @@ function New-BarreStat([string]$Libelle, [int]$N, [int]$Max, [string]$Couleur) {
     $c2 = New-Object Windows.Controls.ColumnDefinition; $c2.Width = New-Object Windows.GridLength([Math]::Max(0.001, $Max - $N), 'Star')
     $barre.ColumnDefinitions.Add($c1); $barre.ColumnDefinitions.Add($c2)
     $fond = New-Object Windows.Controls.Border; $fond.CornerRadius = 4; [Windows.Controls.Grid]::SetColumnSpan($fond, 2)
-    $fond.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#3A3A3C'))
+    $fond.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#232838'))
     $plein = New-Object Windows.Controls.Border; $plein.CornerRadius = 4
     $plein.Background = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($Couleur))
     $null = $barre.Children.Add($fond); if ($N -gt 0) { $null = $barre.Children.Add($plein) }
