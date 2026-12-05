@@ -112,6 +112,18 @@
                       "dossier_gta":  false,
                       "performance":  "leger",
                       "id":  "pack-custom-zevox"
+                  },
+                  {
+                      "nom":  "PACK OPTI",
+                      "version":  "",
+                      "taille":  "1,7 Go",
+                      "description":  "",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  false,
+                      "sortie":  "2026-12-05T20:46:06+01:00",
+                      "id":  "pack-opti"
                   }
               ],
     "actus":  [
