@@ -16,7 +16,14 @@
 //   DISCORD_CLIENT_SECRET  secret de l'application Discord (secret)
 //   CLE_SESSION            longue chaîne aléatoire qui signe et chiffre les jetons (secret)
 //   CLE_ADMIN              mot de passe de 7734 Studio (secret)
+//   DISCORD_ROLE_VIP       identifiant du rôle VIP du serveur Discord (texte, facultatif) : ses membres ont tous les packs
+//   PAYPAL_CLIENT_ID       identifiant de l'appli REST PayPal (texte, facultatif) : paiement PayPal avec déblocage immédiat
+//   PAYPAL_SECRET          secret de l'appli REST PayPal (secret)
+//   PAYPAL_MODE            "live" pour les vrais paiements ; absent = sandbox (tests sans vrai argent)
 // Liaison KV (Bindings) : PACKS
+//
+// Packs payants (v2.2) : un de mes packs avec un prix (7734 Studio) n'est donné qu'aux VIP et aux joueurs pour qui
+// je l'ai débloqué après paiement. Routes : /achat, /telechargement, /compteurs, /admin/achats
 
 const DISCORD_AUTORISATION = 'https://discord.com/oauth2/authorize';
 const DISCORD_JETON = 'https://discord.com/api/oauth2/token';
@@ -145,14 +152,19 @@ async function demanderJeton(env, parametres) {
 }
 
 async function estMembre(env, accessToken) {
-  // 200 = membre du serveur ; toute autre réponse (absent, banni, erreur) = pas d'accès
+  // 200 = membre du serveur ; toute autre réponse (absent, banni, erreur) = pas d'accès.
+  // VIP = membre qui a le rôle DISCORD_ROLE_VIP (champ roles du membre renvoyé par Discord)
   const r = await fetch(`${DISCORD_API}/users/@me/guilds/${env.DISCORD_SERVEUR_ID}/member`, { headers: { Authorization: 'Bearer ' + accessToken } });
-  return r.ok;
+  if (!r.ok) return { membre: false, vip: false };
+  let roles = [];
+  try { const m = await r.json(); if (Array.isArray(m.roles)) roles = m.roles.map(String); } catch { }
+  return { membre: true, vip: !!env.DISCORD_ROLE_VIP && roles.includes(String(env.DISCORD_ROLE_VIP)) };
 }
 
-async function nouvelleSession(env, utilisateur, membre, refreshToken, exp) {
+async function nouvelleSession(env, utilisateur, statut, refreshToken, exp) {
   return signer({
-    t: 'session', id: String(utilisateur.id), nom: utilisateur.nom, av: utilisateur.av || null, membre: !!membre, verifie: maintenant(),
+    t: 'session', id: String(utilisateur.id), nom: utilisateur.nom, av: utilisateur.av || null,
+    membre: !!statut.membre, vip: !!statut.vip, verifie: maintenant(),
     rt: refreshToken ? await chiffrer(refreshToken, env.CLE_SESSION) : null,
     exp: exp || maintenant() + DUREE_SESSION,
   }, env.CLE_SESSION);
@@ -187,10 +199,10 @@ async function retour(url, env) {
   const moi = await fetch(`${DISCORD_API}/users/@me`, { headers: { Authorization: 'Bearer ' + jetons.access_token } });
   if (!moi.ok) return page('Connexion impossible', 'Impossible de lire ton profil Discord.', 502);
   const u = await moi.json();
-  const membre = await estMembre(env, jetons.access_token);
+  const statut = await estMembre(env, jetons.access_token);
 
   // L'appli reçoit un jeton 7734 signé ; le jeton de rafraîchissement Discord y est chiffré (illisible pour l'appli)
-  const jeton = await nouvelleSession(env, { id: u.id, nom: u.global_name || u.username, av: u.avatar }, membre, jetons.refresh_token);
+  const jeton = await nouvelleSession(env, { id: u.id, nom: u.global_name || u.username, av: u.avatar }, statut, jetons.refresh_token);
   const vers = new URL(`http://127.0.0.1:${state.port}/retour`);
   vers.searchParams.set('jeton', jeton);
   vers.searchParams.set('etat', state.etat);
@@ -199,40 +211,400 @@ async function retour(url, env) {
 
 async function sessionAJour(request, env) {
   // Session du joueur, avec revérification périodique de l'appartenance au serveur Discord (rien n'est stocké côté serveur).
-  // Renvoie { session, membre, nouveauJeton } ou null si la session est invalide ou l'accès Discord retiré
+  // Renvoie { session, membre, vip, nouveauJeton } ou null si la session est invalide ou l'accès Discord retiré
   const auth = request.headers.get('Authorization') || '';
   const session = await verifier(auth.replace(/^Bearer\s+/i, ''), env.CLE_SESSION);
   if (!session || session.t !== 'session') return null;
-  let membre = !!session.membre;
+  let membre = !!session.membre, vip = !!session.vip;
   let nouveauJeton = null;
-  if (maintenant() - (session.verifie || 0) > REVERIFICATION) {
+  // Jeton d'avant les VIP (sans champ vip) : revérifié tout de suite pour lire les rôles
+  if (maintenant() - (session.verifie || 0) > REVERIFICATION || session.vip === undefined) {
     const rt = session.rt ? await dechiffrer(session.rt, env.CLE_SESSION) : null;
     const jetons = rt ? await demanderJeton(env, { grant_type: 'refresh_token', refresh_token: rt }) : null;
     if (!jetons || !jetons.access_token) return null;   // accès retiré sur Discord : reconnexion
-    membre = await estMembre(env, jetons.access_token);
+    const statut = await estMembre(env, jetons.access_token);
+    membre = statut.membre; vip = statut.vip;
     // Profil relu au passage : nom et photo de profil à jour s'ils ont changé sur Discord
     let profil = session;
     const moi = await fetch(`${DISCORD_API}/users/@me`, { headers: { Authorization: 'Bearer ' + jetons.access_token } });
     if (moi.ok) { const u = await moi.json(); profil = { id: session.id, nom: u.global_name || u.username, av: u.avatar }; }
-    nouveauJeton = await nouvelleSession(env, profil, membre, jetons.refresh_token || rt, session.exp);
+    nouveauJeton = await nouvelleSession(env, profil, statut, jetons.refresh_token || rt, session.exp);
     session.nom = profil.nom; session.av = profil.av;
   }
-  return { session, membre, nouveauJeton };
+  return { session, membre, vip, nouveauJeton };
 }
 
 async function packsDuJoueur(request, env) {
   const s = await sessionAJour(request, env);
   if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
-  const { session, membre, nouveauJeton } = s;
+  const { session, membre, vip, nouveauJeton } = s;
 
-  const { packs, liens, sorties } = await lireDonnees(env);
+  const [{ packs, liens, sorties }, prix, achats, demandes, promos] = await Promise.all([
+    lireDonnees(env), lireObjet(env, CLE_KV_PRIX), lireObjet(env, CLE_KV_ACHATS), lireListe(env, CLE_KV_DEMANDES), lireObjet(env, CLE_KV_PROMOS),
+  ]);
   const siens = packs
     .filter(p => Array.isArray(p.proprietaires) && p.proprietaires.map(String).includes(session.id) && estSorti(p.sortie))
     .map(({ proprietaires, ...reste }) => reste);   // la liste des autres propriétaires n'est jamais envoyée
-  const liensSortis = Object.fromEntries(Object.entries(liens).filter(([id]) => estSorti(sorties[id])));
-  const reponse = { utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre }, packs: siens, liens: membre ? liensSortis : {} };
+  const achetes = achatsDe(achats, session.id);
+  // Accès à chaque pack sorti : gratuit (pas de prix), vip, acheté, ou payant (pas de lien)
+  const acces = {};
+  for (const id of Object.keys(liens)) {
+    if (!estSorti(sorties[id])) continue;
+    acces[id] = !prixDe(prix, id) ? 'gratuit' : vip ? 'vip' : achetes.includes(id) ? 'achete' : 'payant';
+  }
+  const liensDonnes = membre ? Object.fromEntries(Object.entries(liens).filter(([id]) => acces[id] && acces[id] !== 'payant')) : {};
+  const reponse = {
+    utilisateur: { id: session.id, nom: session.nom, avatar: session.av || null, membre, vip },
+    packs: siens, liens: liensDonnes, acces,
+    // prix = à payer maintenant ; promos = prix normal et fin de la promo pour les packs en promo
+    prix: Object.fromEntries(Object.keys(prixPublics(prix)).map(id => [id, prixDe(prix, id, promos)])),
+    promos: Object.fromEntries(Object.keys(prixPublics(prix)).map(id => [id, promoActive(promos, id)]).filter(([, p]) => p)
+      .map(([id, p]) => [id, { normal: prixNormal(prix, id), fin: p.fin }])),
+    paypal: paypalActif(env),
+    demandes: demandes.filter(d => estObjet(d) && d.uid === session.id).map(d => d.pack),
+  };
   if (nouveauJeton) reponse.jeton = nouveauJeton;
   return json(reponse);
+}
+
+// ---- VIP et packs payants
+//
+// Stockage KV :
+//   prix              { idPack: "4,99 €" }  envoyé par 7734 Studio ; un pack sans prix est gratuit pour les membres
+//   achats            { uid: { nom, packs: [idPack] } }  packs débloqués à la main dans 7734 Studio après paiement
+//   demandes_achat    [ { uid, nom, av, pack, date } ]  « J'ai payé » envoyé depuis l'appli, à valider dans le Studio
+//   telechargements   { idPack: [uid] }  installations réussies (un joueur compte une fois par pack)
+// Les VIP (rôle Discord DISCORD_ROLE_VIP) ont tous les packs.
+
+const CLE_KV_PRIX = 'prix';
+const CLE_KV_ACHATS = 'achats';
+const CLE_KV_DEMANDES = 'demandes_achat';
+const CLE_KV_TELECHARGEMENTS = 'telechargements';
+const CLE_KV_PROMOS = 'promos';
+const CLE_KV_VENTES = 'ventes';
+const MAX_DEMANDES = 200;
+const RE_ID_CATALOGUE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+async function lireObjet(env, cle) {
+  const o = await env.PACKS.get(cle, 'json');
+  return estObjet(o) ? o : {};
+}
+const prixNormal = (prix, id) => (typeof prix[id] === 'string' ? prix[id].trim() : '');
+const prixPublics = prix => Object.fromEntries(Object.entries(prix).filter(([, v]) => typeof v === 'string' && v.trim()));
+
+// Promo : { idPack: { prix: "2,99 €", fin: date ISO } } ; active tant que la date de fin n'est pas passée
+function promoActive(promos, id) {
+  const p = promos && promos[id];
+  if (!estObjet(p) || typeof p.prix !== 'string' || !p.prix.trim()) return null;
+  const fin = Date.parse(p.fin || '');
+  if (Number.isNaN(fin) || fin <= Date.now()) return null;
+  return { prix: p.prix.trim(), fin: new Date(fin).toISOString() };
+}
+// Prix à payer maintenant (promo comprise) ; '' = gratuit
+const prixDe = (prix, id, promos) => { const n = prixNormal(prix, id); if (!n) return ''; const p = promoActive(promos, id); return p ? p.prix : n; };
+
+// « 4,99 € » -> « 4.99 » (montant PayPal en euros, deux décimales) ; null si illisible ou nul
+function montantDe(texte) {
+  const m = /(\d{1,5})(?:[.,](\d{1,2}))?/.exec(String(texte || ''));
+  if (!m) return null;
+  const v = `${Number(m[1])}.${(m[2] || '00').padEnd(2, '0')}`;
+  return Number(v) > 0 ? v : null;
+}
+const achatsDe = (achats, uid) => (estObjet(achats[uid]) && Array.isArray(achats[uid].packs) ? achats[uid].packs.map(String) : []);
+
+async function achat(request, url, env) {
+  // POST : le joueur signale qu'il a payé un pack (demande à valider) ; DELETE ?pack= : il annule sa demande
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  if (!s.membre) return json({ erreur: 'RESERVE_AUX_MEMBRES', ...extra }, 403);
+  const uid = s.session.id;
+  let pack;
+  if (request.method === 'POST') {
+    const c = await lireCorps(request);
+    if (c.erreur) return json({ erreur: c.erreur, ...extra }, c.statut);
+    pack = estObjet(c.d) && typeof c.d.pack === 'string' ? c.d.pack : '';
+  } else if (request.method === 'DELETE') pack = url.searchParams.get('pack') || '';
+  else return json({ erreur: 'METHODE', ...extra }, 405);
+  if (!RE_ID_CATALOGUE.test(pack)) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+
+  const demandes = (await lireListe(env, CLE_KV_DEMANDES)).filter(estObjet);
+  const sienne = demandes.some(d => d.uid === uid && d.pack === pack);
+  if (request.method === 'DELETE') {
+    if (sienne) await env.PACKS.put(CLE_KV_DEMANDES, JSON.stringify(demandes.filter(d => !(d.uid === uid && d.pack === pack))));
+    return json({ ok: true, ...extra });
+  }
+
+  const [prix, achats, { sorties }, promos] = await Promise.all([lireObjet(env, CLE_KV_PRIX), lireObjet(env, CLE_KV_ACHATS), lireDonnees(env), lireObjet(env, CLE_KV_PROMOS)]);
+  if (!prixDe(prix, pack) || !estSorti(sorties[pack])) return json({ erreur: 'PACK_NON_PAYANT', ...extra }, 400);
+  if (s.vip || achatsDe(achats, uid).includes(pack)) return json({ erreur: 'DEJA_DEBLOQUE', ...extra }, 409);
+  if (sienne) return json({ ok: true, deja: true, ...extra });
+  if (demandes.length >= MAX_DEMANDES) return json({ erreur: 'TROP_DE_DEMANDES', ...extra }, 429);
+  if (!(await quota(env, 'ecriture', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+  await env.PACKS.put(CLE_KV_DEMANDES, JSON.stringify([...demandes, { uid, nom: s.session.nom, av: s.session.av || null, pack, date: maintenant() }]));
+
+  // Prévenu sur Discord (même salon que les commandes), si le webhook est réglé
+  if (env.DISCORD_WEBHOOK_COMMANDES) {
+    try {
+      await fetch(env.DISCORD_WEBHOOK_COMMANDES, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: '7734 Achats',
+          allowed_mentions: { parse: [] },
+          embeds: [{
+            title: 'Paiement à vérifier',
+            color: 0xF5A623,
+            fields: [
+              { name: 'Joueur', value: `<@${uid}> (${String(s.session.nom).replace(/[`@]/g, '')})\nID : ${uid}`, inline: false },
+              { name: 'Pack', value: pack, inline: true },
+              { name: 'Prix', value: prixDe(prix, pack, promos), inline: true },
+            ],
+            footer: { text: 'À débloquer dans 7734 Studio > Achats une fois le paiement reçu' },
+            timestamp: new Date().toISOString(),
+          }],
+        }),
+      });
+    } catch { }
+  }
+  return json({ ok: true, ...extra }, 201);
+}
+
+async function telechargement(request, env) {
+  // L'appli signale une installation réussie d'un de mes packs (compteur public, un joueur compte une fois)
+  if (request.method !== 'POST') return json({ erreur: 'METHODE' }, 405);
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  const c = await lireCorps(request);
+  if (c.erreur) return json({ erreur: c.erreur, ...extra }, c.statut);
+  const pack = estObjet(c.d) && typeof c.d.pack === 'string' ? c.d.pack : '';
+  const { liens } = await lireDonnees(env);
+  if (!RE_ID_CATALOGUE.test(pack) || !liens[pack]) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+  const tous = await lireObjet(env, CLE_KV_TELECHARGEMENTS);
+  const liste = Array.isArray(tous[pack]) ? tous[pack].map(String) : [];
+  if (!liste.includes(s.session.id)) {
+    if (!(await quota(env, 'reaction', s.session.id))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+    tous[pack] = [...liste, s.session.id].slice(-MAX_COMPTEUR);
+    await env.PACKS.put(CLE_KV_TELECHARGEMENTS, JSON.stringify(tous));
+  }
+  return json({ ok: true, telechargements: (tous[pack] || liste).length, ...extra });
+}
+
+async function compteurs(env) {
+  // Public : nombre de joueurs qui ont installé chacun de mes packs (jamais les uids)
+  const tous = await lireObjet(env, CLE_KV_TELECHARGEMENTS);
+  return json({ telechargements: Object.fromEntries(Object.entries(tous).filter(([, l]) => Array.isArray(l)).map(([id, l]) => [id, l.length])) });
+}
+
+// ---- PayPal : le joueur paie, le pack se débloque tout seul (API Orders v2, intent CAPTURE)
+//
+// 1. POST /paypal/commande {pack}  (appli)    -> commande PayPal créée ici au bon prix, lien de paiement renvoyé
+// 2. le joueur paie dans son navigateur ; PayPal le renvoie sur /paypal/retour
+// 3. /paypal/retour et GET /paypal/commande?id= (l'appli vérifie toutes les quelques secondes) finalisent :
+//    lecture de la commande chez PayPal, encaissement si approuvée, contrôle du montant, puis déblocage.
+// Rien ne vient du navigateur : la commande, le joueur, le pack et le montant sont gardés ici (KV paypal:<id>).
+// Réglages : PAYPAL_CLIENT_ID (texte), PAYPAL_SECRET (secret), PAYPAL_MODE = "live" (sinon : sandbox de test).
+
+const DUREE_COMMANDE_PAYPAL = 3 * 24 * 3600;
+const MAX_VENTES = 1000;
+const paypalActif = env => !!(env.PAYPAL_CLIENT_ID && env.PAYPAL_SECRET);
+const basePaypal = env => (env.PAYPAL_MODE === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com');
+const clePaypal = id => 'paypal:' + id;
+const RE_ID_PAYPAL = /^[A-Z0-9]{5,40}$/;
+
+async function jetonPaypal(env) {
+  const r = await fetch(basePaypal(env) + '/v1/oauth2/token', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + btoa(env.PAYPAL_CLIENT_ID + ':' + env.PAYPAL_SECRET), 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=client_credentials',
+  });
+  if (!r.ok) throw new Error('PAYPAL_AUTH');
+  const d = await r.json();
+  if (!d.access_token) throw new Error('PAYPAL_AUTH');
+  return d.access_token;
+}
+
+async function appelPaypal(env, methode, chemin, corps, entetes = {}) {
+  const jeton = await jetonPaypal(env);
+  const r = await fetch(basePaypal(env) + chemin, {
+    method: methode,
+    headers: { Authorization: 'Bearer ' + jeton, 'Content-Type': 'application/json', ...entetes },
+    body: corps === undefined ? undefined : JSON.stringify(corps),
+  });
+  let d = null;
+  try { d = await r.json(); } catch { }
+  return { statut: r.status, d: d || {} };
+}
+
+// Encaissement terminé et au bon montant ? (captures de la première unité d'achat)
+function captureValide(commande, rec) {
+  const pu = Array.isArray(commande.purchase_units) ? commande.purchase_units[0] : null;
+  const caps = pu && pu.payments && Array.isArray(pu.payments.captures) ? pu.payments.captures : [];
+  const c = caps.find(x => x && x.status === 'COMPLETED');
+  if (!c || !c.amount) return caps.length ? 'en_cours' : null;
+  return c.amount.currency_code === rec.devise && Number(c.amount.value) === Number(rec.montant) ? 'ok' : 'montant';
+}
+
+async function debloquerAchat(env, rec, idCommande) {
+  const achats = await lireObjet(env, CLE_KV_ACHATS);
+  const packs = achatsDe(achats, rec.uid);
+  achats[rec.uid] = { nom: rec.nom, packs: packs.includes(rec.pack) ? packs : [...packs, rec.pack] };
+  const ventes = (await lireListe(env, CLE_KV_VENTES)).filter(estObjet);
+  const dejaVendu = ventes.some(v => v.commande === idCommande);
+  await Promise.all([
+    env.PACKS.put(CLE_KV_ACHATS, JSON.stringify(achats)),
+    env.PACKS.put(clePaypal(idCommande), JSON.stringify({ ...rec, paye: maintenant() })),
+    ...(dejaVendu ? [] : [env.PACKS.put(CLE_KV_VENTES, JSON.stringify([{ commande: idCommande, uid: rec.uid, nom: rec.nom, pack: rec.pack, montant: rec.montant, devise: rec.devise, date: maintenant() }, ...ventes].slice(0, MAX_VENTES)))]),
+  ]);
+  // Une demande manuelle éventuelle pour ce pack n'a plus lieu d'être
+  const demandes = (await lireListe(env, CLE_KV_DEMANDES)).filter(estObjet);
+  if (demandes.some(d => d.uid === rec.uid && d.pack === rec.pack)) {
+    await env.PACKS.put(CLE_KV_DEMANDES, JSON.stringify(demandes.filter(d => !(d.uid === rec.uid && d.pack === rec.pack))));
+  }
+  if (!dejaVendu && env.DISCORD_WEBHOOK_COMMANDES) {
+    try {
+      await fetch(env.DISCORD_WEBHOOK_COMMANDES, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: '7734 Ventes', allowed_mentions: { parse: [] },
+          embeds: [{ title: 'Pack vendu (PayPal)', color: 0x30D158, timestamp: new Date().toISOString(), fields: [
+            { name: 'Joueur', value: `<@${rec.uid}> (${String(rec.nom).replace(/[`@]/g, '')})`, inline: false },
+            { name: 'Pack', value: rec.pack, inline: true },
+            { name: 'Montant', value: `${rec.montant} ${rec.devise}`, inline: true },
+            { name: 'Commande PayPal', value: idCommande, inline: false },
+          ] }],
+        }),
+      });
+    } catch { }
+  }
+}
+
+// Renvoie 'paye' | 'attente' (pas encore payé) | 'encaissement' (PayPal traite le paiement) | 'annule' | 'erreur' | null (inconnue)
+async function finaliserPaypal(env, id) {
+  if (!RE_ID_PAYPAL.test(id)) return null;
+  const rec = await env.PACKS.get(clePaypal(id), 'json');
+  if (!estObjet(rec)) return null;
+  if (rec.paye) return 'paye';
+  let { statut, d } = await appelPaypal(env, 'GET', '/v2/checkout/orders/' + id);
+  if (statut !== 200) return 'erreur';
+  if (d.status === 'APPROVED') {
+    // Même PayPal-Request-Id à chaque essai : deux finalisations en même temps n'encaissent qu'une fois
+    const c = await appelPaypal(env, 'POST', `/v2/checkout/orders/${id}/capture`, undefined, { 'PayPal-Request-Id': 'capture-' + id, Prefer: 'return=representation' });
+    if (c.statut === 200 || c.statut === 201) d = c.d;
+    else {
+      // Déjà encaissée entre-temps (autre finalisation) : on relit la commande
+      const relu = await appelPaypal(env, 'GET', '/v2/checkout/orders/' + id);
+      if (relu.statut !== 200) return 'erreur';
+      d = relu.d;
+    }
+  }
+  if (d.status === 'COMPLETED') {
+    const v = captureValide(d, rec);
+    if (v === 'ok') { await debloquerAchat(env, rec, id); return 'paye'; }
+    return v === 'montant' ? 'erreur' : 'encaissement';
+  }
+  if (d.status === 'CREATED' || d.status === 'PAYER_ACTION_REQUIRED' || d.status === 'SAVED' || d.status === 'APPROVED') return 'attente';
+  return 'annule';
+}
+
+async function paypalCommande(request, url, env) {
+  const s = await sessionAJour(request, env);
+  if (!s) return json({ erreur: 'SESSION_INVALIDE' }, 401);
+  const extra = s.nouveauJeton ? { jeton: s.nouveauJeton } : {};
+  if (!paypalActif(env)) return json({ erreur: 'PAYPAL_INACTIF', ...extra }, 503);
+  const uid = s.session.id;
+
+  if (request.method === 'GET') {
+    const id = url.searchParams.get('id') || '';
+    const rec = RE_ID_PAYPAL.test(id) ? await env.PACKS.get(clePaypal(id), 'json') : null;
+    if (!estObjet(rec) || rec.uid !== uid) return json({ erreur: 'COMMANDE_INCONNUE', ...extra }, 404);
+    let statut;
+    try { statut = await finaliserPaypal(env, id); } catch { statut = 'erreur'; }
+    return json({ statut, pack: rec.pack, ...extra });
+  }
+
+  if (request.method !== 'POST') return json({ erreur: 'METHODE', ...extra }, 405);
+  if (!s.membre) return json({ erreur: 'RESERVE_AUX_MEMBRES', ...extra }, 403);
+  const c = await lireCorps(request);
+  if (c.erreur) return json({ erreur: c.erreur, ...extra }, c.statut);
+  const pack = estObjet(c.d) && typeof c.d.pack === 'string' ? c.d.pack : '';
+  if (!RE_ID_CATALOGUE.test(pack)) return json({ erreur: 'PACK_INCONNU', ...extra }, 404);
+  const [prix, promos, achats, { sorties }] = await Promise.all([lireObjet(env, CLE_KV_PRIX), lireObjet(env, CLE_KV_PROMOS), lireObjet(env, CLE_KV_ACHATS), lireDonnees(env)]);
+  const montant = montantDe(prixDe(prix, pack, promos));
+  if (!montant || !estSorti(sorties[pack])) return json({ erreur: 'PACK_NON_PAYANT', ...extra }, 400);
+  if (s.vip || achatsDe(achats, uid).includes(pack)) return json({ erreur: 'DEJA_DEBLOQUE', ...extra }, 409);
+  if (!(await quota(env, 'ecriture', uid))) return json({ erreur: 'TROP_DE_REQUETES', ...extra }, 429);
+
+  let r;
+  try {
+    r = await appelPaypal(env, 'POST', '/v2/checkout/orders', {
+      intent: 'CAPTURE',
+      purchase_units: [{ reference_id: pack, description: ('7734 - pack ' + pack).slice(0, 120), custom_id: (uid + ':' + pack).slice(0, 120), amount: { currency_code: 'EUR', value: montant } }],
+      payment_source: { paypal: { experience_context: {
+        brand_name: '7734', user_action: 'PAY_NOW', shipping_preference: 'NO_SHIPPING', locale: 'fr-FR',
+        return_url: url.origin + '/paypal/retour', cancel_url: url.origin + '/paypal/annule',
+      } } },
+    }, { 'PayPal-Request-Id': 'commande-' + crypto.randomUUID() });
+  } catch { return json({ erreur: 'PAYPAL', ...extra }, 502); }
+  const liens = Array.isArray(r.d.links) ? r.d.links : [];
+  const lien = (liens.find(l => l && (l.rel === 'payer-action' || l.rel === 'approve')) || {}).href;
+  if ((r.statut !== 200 && r.statut !== 201) || !r.d.id || !RE_ID_PAYPAL.test(r.d.id) || !lien) return json({ erreur: 'PAYPAL', ...extra }, 502);
+  await env.PACKS.put(clePaypal(r.d.id), JSON.stringify({ uid, nom: s.session.nom, pack, montant, devise: 'EUR', cree: maintenant() }), { expirationTtl: DUREE_COMMANDE_PAYPAL });
+  return json({ id: r.d.id, lien, montant, ...extra }, 201);
+}
+
+async function paypalRetour(url, env) {
+  // Page vue dans le navigateur après le paiement. token = identifiant de la commande (si PayPal le donne)
+  const id = url.searchParams.get('token') || '';
+  let statut = null;
+  try { statut = await finaliserPaypal(env, id); } catch { statut = 'erreur'; }
+  if (statut === 'paye') return page('Paiement reçu, merci !', 'Ton pack est débloqué. Retourne dans l\'application 7734 : il est prêt à installer.');
+  if (statut === 'encaissement') return page('Paiement en cours chez PayPal', 'PayPal traite encore ton paiement. Le pack se débloquera tout seul dans 7734 dès qu\'il est validé.');
+  if (statut === 'erreur') return page('Vérification impossible', 'Ton paiement n\'a pas pu être vérifié pour le moment. Retourne dans 7734 : la vérification continue toute seule. Si rien ne bouge, contacte-moi sur Discord.', 502);
+  return page('Retourne dans 7734', 'Tu peux fermer cet onglet : l\'application vérifie ton paiement et débloque le pack toute seule.');
+}
+
+async function adminAchats(request, url, env) {
+  // 7734 Studio : demandes en attente, packs débloqués, compteurs ; débloquer / retirer / refuser
+  if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
+  const [achats, demandes] = await Promise.all([lireObjet(env, CLE_KV_ACHATS), lireListe(env, CLE_KV_DEMANDES)]);
+  if (request.method === 'GET') {
+    const tous = await lireObjet(env, CLE_KV_TELECHARGEMENTS);
+    const telechargements = Object.fromEntries(Object.entries(tous).filter(([, l]) => Array.isArray(l)).map(([id, l]) => [id, l.length]));
+    const ventes = (await lireListe(env, CLE_KV_VENTES)).filter(estObjet);
+    return json({ demandes: demandes.filter(estObjet), achats, telechargements, ventes, role_vip: !!env.DISCORD_ROLE_VIP, paypal: paypalActif(env) ? (env.PAYPAL_MODE === 'live' ? 'live' : 'sandbox') : '' });
+  }
+  if (request.method === 'POST') {
+    // Débloquer un pack pour un joueur : { uid, pack, nom? } ; retire sa demande pour ce pack
+    const c = await lireCorps(request);
+    if (c.erreur) return json({ erreur: c.erreur }, c.statut);
+    const uid = estObjet(c.d) ? String(c.d.uid || '') : '', pack = estObjet(c.d) ? String(c.d.pack || '') : '';
+    if (!/^\d{15,22}$/.test(uid) || !RE_ID_CATALOGUE.test(pack)) return json({ erreur: 'FORMAT_INVALIDE' }, 400);
+    const demande = demandes.find(d => estObjet(d) && d.uid === uid && d.pack === pack);
+    const nom = texteJoueur(c.d.nom, 80, false) || (demande && demande.nom) || (estObjet(achats[uid]) && achats[uid].nom) || uid;
+    const packs = achatsDe(achats, uid);
+    achats[uid] = { nom, packs: packs.includes(pack) ? packs : [...packs, pack] };
+    await Promise.all([
+      env.PACKS.put(CLE_KV_ACHATS, JSON.stringify(achats)),
+      env.PACKS.put(CLE_KV_DEMANDES, JSON.stringify(demandes.filter(d => !(estObjet(d) && d.uid === uid && d.pack === pack)))),
+    ]);
+    return json({ ok: true, achats: achats[uid] });
+  }
+  if (request.method === 'DELETE') {
+    // ?uid=&pack= : retire un pack débloqué ; avec &demande=1 : refuse seulement la demande
+    const uid = url.searchParams.get('uid') || '', pack = url.searchParams.get('pack') || '';
+    if (url.searchParams.get('demande') === '1') {
+      await env.PACKS.put(CLE_KV_DEMANDES, JSON.stringify(demandes.filter(d => !(estObjet(d) && d.uid === uid && d.pack === pack))));
+      return json({ ok: true });
+    }
+    if (!estObjet(achats[uid])) return json({ erreur: 'INCONNU' }, 404);
+    const restants = achatsDe(achats, uid).filter(x => x !== pack);
+    if (restants.length) achats[uid].packs = restants; else delete achats[uid];
+    await env.PACKS.put(CLE_KV_ACHATS, JSON.stringify(achats));
+    return json({ ok: true });
+  }
+  return json({ erreur: 'METHODE' }, 405);
 }
 
 // ---- Vitrine : les packs perso de tout le monde, en image seulement (jamais le lien ni les propriétaires)
@@ -580,7 +952,7 @@ async function adminCommu(request, url, env) {
 
 async function admin(request, env) {
   if (!(await egal(request.headers.get('X-Cle-Admin') || '', env.CLE_ADMIN))) return json({ erreur: 'CLE_ADMIN_INVALIDE' }, 403);
-  if (request.method === 'GET') return json(await lireDonnees(env));
+  if (request.method === 'GET') return json({ ...(await lireDonnees(env)), prix: await lireObjet(env, CLE_KV_PRIX) });
   if (request.method === 'PUT') {
     let d;
     try { d = await request.json(); } catch { return json({ erreur: 'JSON_INVALIDE' }, 400); }
@@ -588,10 +960,17 @@ async function admin(request, env) {
     const liensOk = d && d.liens && typeof d.liens === 'object' && !Array.isArray(d.liens) && Object.values(d.liens).every(v => typeof v === 'string');
     const sorties = d && d.sorties !== undefined ? d.sorties : {};
     const sortiesOk = estObjet(sorties) && Object.values(sorties).every(v => typeof v === 'string');
-    if (!packsOk || !liensOk || !sortiesOk) return json({ erreur: 'FORMAT_INVALIDE' }, 400);
+    // prix : facultatif (Studio d'avant les VIP) ; absent = prix inchangés
+    const prixOk = d.prix === undefined || (estObjet(d.prix) && Object.entries(d.prix).every(([k, v]) => RE_ID_CATALOGUE.test(k) && typeof v === 'string' && v.length <= 30));
+    // promos : facultatif ; { idPack: { prix: "2,99 €", fin: date ISO } }
+    const promosOk = d.promos === undefined || (estObjet(d.promos) && Object.entries(d.promos).every(([k, v]) =>
+      RE_ID_CATALOGUE.test(k) && estObjet(v) && typeof v.prix === 'string' && v.prix.length <= 30 && typeof v.fin === 'string' && !Number.isNaN(Date.parse(v.fin))));
+    if (!packsOk || !liensOk || !sortiesOk || !prixOk || !promosOk) return json({ erreur: 'FORMAT_INVALIDE' }, 400);
     await Promise.all([
       env.PACKS.put(CLE_KV_PACKS, JSON.stringify(d.packs)), env.PACKS.put(CLE_KV_LIENS, JSON.stringify(d.liens)),
       env.PACKS.put(CLE_KV_SORTIES, JSON.stringify(sorties)),
+      ...(d.prix !== undefined ? [env.PACKS.put(CLE_KV_PRIX, JSON.stringify(prixPublics(d.prix)))] : []),
+      ...(d.promos !== undefined ? [env.PACKS.put(CLE_KV_PROMOS, JSON.stringify(d.promos))] : []),
     ]);
     return json({ ok: true, packs: d.packs.length, liens: Object.keys(d.liens).length });
   }
@@ -616,6 +995,13 @@ export default {
       if (url.pathname === '/communaute/like') return await communaute(request, url, env, 'like');
       if (url.pathname === '/communaute/installation') return await communaute(request, url, env, 'installation');
       if (url.pathname === '/admin/communaute') return await adminCommu(request, url, env);
+      if (url.pathname === '/achat') return await achat(request, url, env);
+      if (url.pathname === '/telechargement') return await telechargement(request, env);
+      if (url.pathname === '/compteurs' && request.method === 'GET') return await compteurs(env);
+      if (url.pathname === '/admin/achats') return await adminAchats(request, url, env);
+      if (url.pathname === '/paypal/commande') return await paypalCommande(request, url, env);
+      if (url.pathname === '/paypal/retour' && request.method === 'GET') return await paypalRetour(url, env);
+      if (url.pathname === '/paypal/annule' && request.method === 'GET') return page('Paiement annulé', 'Rien n\'a été payé. Tu peux fermer cet onglet et revenir sur 7734.');
       if (url.pathname === '/') return json({ service: '7734 packs perso', ok: true });
       return json({ erreur: 'INTROUVABLE' }, 404);
     } catch (e) {

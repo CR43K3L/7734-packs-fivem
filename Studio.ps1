@@ -106,7 +106,7 @@ function Save-ContenuProtege {
     if ($recharger) {
         Read-Contenu
         Update-ListePacks 0; Update-ListeActus 0; Update-ListeElements $null; Show-Sondage
-        $Script:Chargement = $true; $Script:S.TxtDiscord.Text = [string]$Script:Cfg.discord; $Script:Chargement = $false
+        $Script:Chargement = $true; $Script:S.TxtDiscord.Text = [string]$Script:Cfg.discord; $Script:S.TxtPaiement.Text = [string]$Script:Cfg.lien_paiement; $Script:Chargement = $false
         $Script:Modifie = $false; Update-EtatPublication
         return $false
     }
@@ -145,8 +145,8 @@ function Set-CleAdmin([string]$Cle) {
 
 function Test-ServeurPerso { return [bool]([string]$Script:Cfg.serveur) -and [bool](Get-CleAdmin) }
 
-function Invoke-AdminServeur([string]$Methode, $Corps = $null) {
-    $req = [Net.HttpWebRequest]::Create(([string]$Script:Cfg.serveur).TrimEnd('/') + '/admin/packs')
+function Invoke-AdminServeur([string]$Methode, $Corps = $null, [string]$Chemin = '/admin/packs') {
+    $req = [Net.HttpWebRequest]::Create(([string]$Script:Cfg.serveur).TrimEnd('/') + $Chemin)
     $req.Method = $Methode
     $req.UserAgent = '7734-Studio'
     $req.Timeout = 10000
@@ -248,7 +248,18 @@ function Get-JsonServeur {
     if (-not $jsonLiens -or $jsonLiens -eq 'null') { $jsonLiens = '{}' }
     $jsonSorties = [pscustomobject](Get-SortiesPubliques) | ConvertTo-Json -Compress
     if (-not $jsonSorties -or $jsonSorties -eq 'null') { $jsonSorties = '{}' }
-    return '{"packs":' + $jsonPacks + ',"liens":' + $jsonLiens + ',"sorties":' + $jsonSorties + '}'
+    # Prix de mes packs : seuls les VIP et les joueurs débloqués reçoivent le lien d'un pack qui a un prix
+    $prix = @{}
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso -and [string]$_.prix -and [string]$_.id })) { $prix[[string]$p.id] = ([string]$p.prix).Trim() }
+    $jsonPrix = [pscustomobject]$prix | ConvertTo-Json -Compress
+    if (-not $jsonPrix -or $jsonPrix -eq 'null') { $jsonPrix = '{}' }
+    $promos = @{}
+    foreach ($p in @($Script:ListePacks | Where-Object { -not $_.perso -and [string]$_.prix -and [string]$_.promo_prix -and [string]$_.promo_fin -and [string]$_.id })) {
+        $promos[[string]$p.id] = [pscustomobject]@{ prix = ([string]$p.promo_prix).Trim(); fin = [string]$p.promo_fin }
+    }
+    $jsonPromos = [pscustomobject]$promos | ConvertTo-Json -Compress -Depth 4
+    if (-not $jsonPromos -or $jsonPromos -eq 'null') { $jsonPromos = '{}' }
+    return '{"packs":' + $jsonPacks + ',"liens":' + $jsonLiens + ',"sorties":' + $jsonSorties + ',"prix":' + $jsonPrix + ',"promos":' + $jsonPromos + '}'
 }
 
 function Send-PacksPerso {
@@ -998,6 +1009,23 @@ $Script:Xaml = @'
                 </StackPanel>
               </Grid>
               <TextBlock Style="{StaticResource Aide}" Text="Nouveau lien Drive, ou nouvelle version : les joueurs qui ont ce pack reçoivent « Mise à jour disponible » au lancement."/>
+              <StackPanel x:Name="ZonePrix">
+                <TextBlock Text="Prix (vide = gratuit pour les membres)" Style="{StaticResource Etiquette}"/>
+                <TextBox x:Name="TxtPrix" Style="{StaticResource Champ}" MaxLength="30"/>
+                <TextBlock Style="{StaticResource Aide}" Text="Ex. « 4,99 € ». Les VIP (rôle Discord) l'ont gratuitement ; les autres paient par PayPal et le pack se débloque tout seul. Pris en compte à « Publier »."/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <TextBlock Text="Prix promo (facultatif)" Style="{StaticResource Etiquette}"/>
+                    <TextBox x:Name="TxtPromoPrix" Style="{StaticResource Champ}" MaxLength="30"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Text="Fin de la promo" Style="{StaticResource Etiquette}"/>
+                    <TextBox x:Name="TxtPromoFin" Style="{StaticResource Champ}"/>
+                  </StackPanel>
+                </Grid>
+                <TextBlock x:Name="TxtPromoInfo" Style="{StaticResource Aide}" Text="Ex. « 2,99 € » jusqu'au « 24/12/2026 23:59 ». L'appli affiche l'ancien prix barré et la date de fin."/>
+              </StackPanel>
               <TextBlock x:Name="TxtNouveautesTitre" Text="Nouveautés de cette version" Style="{StaticResource Etiquette}"/>
               <TextBox x:Name="TxtNouveautes" Style="{StaticResource Champ}" TextWrapping="Wrap" AcceptsReturn="True" Height="70" VerticalScrollBarVisibility="Auto"/>
               <TextBlock x:Name="TxtHistorique" Style="{StaticResource Aide}"/>
@@ -1330,7 +1358,47 @@ $Script:Xaml = @'
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14"><StackPanel x:Name="ListeStatsVersions"/></Border>
             <TextBlock Text="SONDAGE EN COURS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14"><StackPanel x:Name="ListeStatsSondage"/></Border>
-            <TextBlock Style="{StaticResource Aide}" Text="Le nombre de packs installés n'est pas compté : l'appli n'envoie aucune donnée sur les joueurs."/>
+            <TextBlock Text="INSTALLATIONS PAR PACK" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14"><StackPanel x:Name="ListeStatsPacks"/></Border>
+            <TextBlock Style="{StaticResource Aide}" Text="Joueurs connectés avec Discord qui ont installé le pack (chacun compte une fois). Affiché aussi dans l'appli."/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ACHATS (VIP et packs payants) -->
+        <ScrollViewer x:Name="PageAchats" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="28,0,28,24">
+            <Grid>
+              <TextBlock Text="Achats" Style="{StaticResource Titre}"/>
+              <Button x:Name="BtnAchatsActualiser" Style="{StaticResource Secondaire}" Content="Actualiser" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
+            <TextBlock x:Name="TxtAchatsInfo" Style="{StaticResource Aide}"/>
+            <TextBlock Text="PAIEMENTS À VÉRIFIER" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,10"><StackPanel x:Name="ListeDemandes"/></Border>
+            <Grid Margin="4,22,0,8">
+              <TextBlock Text="VENTES PAYPAL" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}"/>
+              <TextBlock x:Name="TxtVentesTotal" FontSize="11" Foreground="{StaticResource Texte2}" HorizontalAlignment="Right"/>
+            </Grid>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,10"><StackPanel x:Name="ListeVentes"/></Border>
+            <TextBlock Text="PACKS DÉBLOQUÉS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,10"><StackPanel x:Name="ListeAchats"/></Border>
+            <TextBlock Text="DÉBLOQUER À LA MAIN" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Texte2}" Margin="4,22,0,8"/>
+            <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="18,14">
+              <StackPanel>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <TextBlock Text="ID Discord du joueur" Style="{StaticResource Etiquette}"/>
+                    <TextBox x:Name="TxtAchatUid" Style="{StaticResource Champ}" MaxLength="22"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Text="Pack" Style="{StaticResource Etiquette}"/>
+                    <TextBox x:Name="TxtAchatPack" Style="{StaticResource Champ}"/>
+                  </StackPanel>
+                  <Button x:Name="BtnAchatDebloquer" Grid.Column="3" Style="{StaticResource Secondaire}" Content="Débloquer" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
+                </Grid>
+                <TextBlock x:Name="TxtAchatAide" Style="{StaticResource Aide}"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </ScrollViewer>
 
@@ -1341,6 +1409,9 @@ $Script:Xaml = @'
             <TextBlock Text="Discord" Style="{StaticResource Etiquette}" Margin="2,20,0,6"/>
             <TextBox x:Name="TxtDiscord" Style="{StaticResource Champ}"/>
             <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais)."/>
+            <TextBlock Text="Lien de paiement (packs payants)" Style="{StaticResource Etiquette}" Margin="2,20,0,6"/>
+            <TextBox x:Name="TxtPaiement" Style="{StaticResource Champ}"/>
+            <TextBlock Style="{StaticResource Aide}" Text="PayPal.me, Ko-fi, Tipeee... Ouvert par le bouton « Payer » de l'appli. Vide = l'appli dit de te contacter sur Discord."/>
 
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0" Visibility="Collapsed">
               <Grid>
@@ -1502,6 +1573,12 @@ function Show-PackForm {
     Update-ZoneNouveautes
     $C.TxtVersion.Text = [string]$p.version
     $C.ChkGta.IsChecked = [bool]$p.dossier_gta
+    $C.TxtPrix.Text = [string]$p.prix
+    $C.TxtPromoPrix.Text = [string]$p.promo_prix
+    $finPromo = if ([string]$p.promo_fin) { try { ([DateTimeOffset]::Parse([string]$p.promo_fin, [Globalization.CultureInfo]::InvariantCulture)).LocalDateTime } catch { $null } } else { $null }
+    $C.TxtPromoFin.Text = if ($finPromo) { $finPromo.ToString('dd/MM/yyyy HH:mm', [Globalization.CultureInfo]::InvariantCulture) } else { '' }
+    Update-InfoPromo
+    $C.ZonePrix.Visibility = if ($p.perso) { 'Collapsed' } else { 'Visible' }
     $C.ChkPerso.IsChecked = [bool]$p.perso
     $C.ZoneProprietaires.Visibility = if ($p.perso) { 'Visible' } else { 'Collapsed' }
     $C.ChkCustom.IsChecked = [bool]$p.custom
@@ -2157,6 +2234,20 @@ function Show-Stats {
     } else {
         $C.TxtStatVotes.Text = '–'; $C.TxtStatVotesSous.Text = 'Pas de sondage en cours.'
     }
+    # Installations de chacun de mes packs (compteur du serveur)
+    $C.ListeStatsPacks.Children.Clear()
+    $msg = $null
+    if (Test-ServeurPerso) {
+        try {
+            $t = (Invoke-AdminServeur 'GET' $null '/admin/achats' | ConvertFrom-Json).telechargements
+            $lignes = @(if ($t) { foreach ($pr in $t.PSObject.Properties) { [pscustomobject]@{ Nom = Get-NomPackId $pr.Name; N = [int]$pr.Value } } }) | Sort-Object N -Descending
+            if ($lignes.Count) {
+                $max = [Math]::Max(1, ($lignes | Measure-Object N -Maximum).Maximum)
+                foreach ($l in $lignes) { $null = $C.ListeStatsPacks.Children.Add((New-BarreStat $l.Nom $l.N $max '#0A84FF')) }
+            } else { $msg = 'Pas encore d''installation comptée (compteur ajouté en 2.2.0).' }
+        } catch { $msg = [string]$_ }
+    } else { $msg = 'Renseigne l''adresse du serveur et la clé admin dans Réglages.' }
+    if ($msg) { $tb = New-Object Windows.Controls.TextBlock; $tb.Text = $msg; $tb.Foreground = [Windows.Media.Brushes]::Gray; $null = $C.ListeStatsPacks.Children.Add($tb) }
 }
 
 function New-BarreStat([string]$Libelle, [int]$N, [int]$Max, [string]$Couleur) {
@@ -2185,9 +2276,136 @@ function New-BarreStat([string]$Libelle, [int]$N, [int]$Max, [string]$Couleur) {
 
 function Show-PageStudio([string]$Nom) {
     $C = $Script:S
-    foreach ($p in 'PageUne', 'PagePacks', 'PageCatalogue', 'PageActus', 'PageSondage', 'PageStats', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
+    foreach ($p in 'PageUne', 'PagePacks', 'PageCatalogue', 'PageActus', 'PageSondage', 'PageStats', 'PageAchats', 'PageReglages') { $C[$p].Visibility = if ($p -eq $Nom) { 'Visible' } else { 'Collapsed' } }
     if ($Nom -eq 'PageUne') { Show-Une }
     if ($Nom -eq 'PageStats') { Show-Stats }
+    if ($Nom -eq 'PageAchats') { Show-Achats }
+}
+
+# ---- Achats : VIP (rôle Discord) et packs payants débloqués à la main
+
+function Update-InfoPromo {
+    $C = $Script:S
+    $prix = $C.TxtPromoPrix.Text.Trim(); $texte = $C.TxtPromoFin.Text.Trim()
+    if (-not $prix -and -not $texte) { $C.TxtPromoInfo.Text = 'Ex. « 2,99 € » jusqu''au « 24/12/2026 23:59 ». L''appli affiche l''ancien prix barré et la date de fin.'; return }
+    $d = ConvertTo-DateSortie $texte
+    $C.TxtPromoInfo.Text = if (-not $prix) { 'Indique le prix promo.' } elseif (-not $d) { 'Date non reconnue. Format : 24/12/2026 23:59' } elseif ($d -le (Get-Date)) { 'Date passée : la promo est terminée, le prix normal s''applique.' } else { "Promo à $prix jusqu'au " + $d.ToString('dddd d MMMM à HH:mm', $Script:Fr) + '. Pris en compte à « Publier ».' }
+}
+
+function Set-PromoPack {
+    # Champs promo du pack sélectionné : promo_prix + promo_fin (ISO) ; vides = pas de promo
+    if ($Script:Chargement) { return }
+    $p = $Script:S.LstPacks.SelectedItem
+    if (-not $p) { return }
+    $prix = $Script:S.TxtPromoPrix.Text.Trim()
+    $d = ConvertTo-DateSortie $Script:S.TxtPromoFin.Text
+    Set-ChampPack 'promo_prix' $prix
+    Set-ChampPack 'promo_fin' $(if ($d) { ConvertTo-SortieIso $d } else { '' })
+    Update-InfoPromo
+}
+
+function Get-NomPackId([string]$Id) {
+    $p = @($Script:ListePacks | Where-Object { [string]$_.id -eq $Id }) | Select-Object -First 1
+    if ($p) { return [string]$p.nom } else { return $Id }
+}
+
+function New-LigneAchat([string]$Titre, [string]$Sous, [object[]]$Boutons) {
+    $g = New-Object Windows.Controls.Grid
+    $g.Margin = New-Object Windows.Thickness(0, 6, 0, 6)
+    $c1 = New-Object Windows.Controls.ColumnDefinition; $c2 = New-Object Windows.Controls.ColumnDefinition; $c2.Width = 'Auto'
+    $g.ColumnDefinitions.Add($c1); $g.ColumnDefinitions.Add($c2)
+    $sp = New-Object Windows.Controls.StackPanel
+    $t1 = New-Object Windows.Controls.TextBlock; $t1.Text = $Titre; $t1.FontSize = 13; $t1.FontWeight = 'SemiBold'; $t1.Foreground = [Windows.Media.Brushes]::WhiteSmoke
+    $t2 = New-Object Windows.Controls.TextBlock; $t2.Text = $Sous; $t2.FontSize = 11; $t2.TextWrapping = 'Wrap'
+    $t2.Foreground = New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString('#98989F'))
+    $null = $sp.Children.Add($t1); $null = $sp.Children.Add($t2)
+    $null = $g.Children.Add($sp)
+    $bp = New-Object Windows.Controls.StackPanel; $bp.Orientation = 'Horizontal'; $bp.VerticalAlignment = 'Center'
+    [Windows.Controls.Grid]::SetColumn($bp, 1)
+    foreach ($b in $Boutons) { $b.Margin = New-Object Windows.Thickness(8, 0, 0, 0); $null = $bp.Children.Add($b) }
+    $null = $g.Children.Add($bp)
+    return $g
+}
+
+function New-BoutonAchat([string]$Texte, [hashtable]$Donnees, [scriptblock]$Action) {
+    $b = New-Object Windows.Controls.Button
+    $b.Content = $Texte
+    $b.Style = $Script:Fenetre.FindResource('Secondaire')
+    $b.Tag = $Donnees
+    $b.Add_Click($Action)
+    return $b
+}
+
+function Show-Achats {
+    $C = $Script:S
+    $C.ListeDemandes.Children.Clear(); $C.ListeAchats.Children.Clear(); $C.ListeVentes.Children.Clear(); $C.TxtVentesTotal.Text = ''
+    $payants = @($Script:ListePacks | Where-Object { -not $_.perso -and [string]$_.prix -and [string]$_.id })
+    $C.TxtAchatAide.Text = if ($payants.Count) { 'Packs payants : ' + (($payants | ForEach-Object { "$($_.id) ($($_.prix))" }) -join ', ') + '. ID Discord : clic droit sur le joueur > Copier l''identifiant (mode développeur).' } else { 'Aucun pack n''a de prix pour le moment (page Packs, champ Prix).' }
+    if (-not (Test-ServeurPerso)) { $C.TxtAchatsInfo.Text = 'Renseigne l''adresse du serveur et la clé admin dans Réglages.'; return }
+    $C.TxtAchatsInfo.Text = 'Chargement…'
+    Invoke-Rafraichir
+    try { $d = Invoke-AdminServeur 'GET' $null '/admin/achats' | ConvertFrom-Json }
+    catch {
+        $C.TxtAchatsInfo.Text = if ([string]$_ -match '404') { 'Le serveur n''a pas encore la mise à jour VIP : colle le nouveau worker.js dans Cloudflare puis Deploy (GUIDE.md, section VIP).' } else { [string]$_ }
+        return
+    }
+    $C.TxtAchatsInfo.Text = if ($d.role_vip) { 'Rôle VIP actif : les membres qui l''ont reçoivent tous les packs, sans rien faire ici.' } else { 'Rôle VIP pas encore réglé sur le serveur (variable DISCORD_ROLE_VIP du Worker, voir GUIDE.md) : personne n''est VIP pour l''instant.' }
+    $C.TxtAchatsInfo.Text += switch ([string]$d.paypal) {
+        'live'    { ' PayPal actif (paiements réels) : le pack se débloque tout seul après paiement.' }
+        'sandbox' { ' PayPal en mode test (sandbox) : aucun vrai paiement. Passe PAYPAL_MODE à live quand tout marche.' }
+        default   { ' PayPal pas configuré (PAYPAL_CLIENT_ID et PAYPAL_SECRET, voir GUIDE.md) : les joueurs passent par le lien de paiement manuel.' }
+    }
+
+    $ventes = @($d.ventes | Where-Object { $_ })
+    if (-not $ventes.Count) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'Aucune vente PayPal pour le moment.'; $t.Foreground = [Windows.Media.Brushes]::Gray; $t.Margin = '0,6'; $null = $C.ListeVentes.Children.Add($t) }
+    $totaux = @{}
+    foreach ($v in $ventes) {
+        $m = 0.0
+        if ([double]::TryParse([string]$v.montant, [Globalization.NumberStyles]::Number, [Globalization.CultureInfo]::InvariantCulture, [ref]$m)) { $totaux[[string]$v.devise] = [double]$totaux[[string]$v.devise] + $m }
+        $quand = ([DateTimeOffset]::FromUnixTimeSeconds([long]$v.date)).LocalDateTime.ToString('d MMM HH:mm', $Script:Fr)
+        $null = $C.ListeVentes.Children.Add((New-LigneAchat "$($v.nom)  ·  $(Get-NomPackId $v.pack)  ·  $($v.montant) $($v.devise)" "ID $($v.uid)  ·  le $quand  ·  commande $($v.commande)" @()))
+    }
+    if ($ventes.Count) { $C.TxtVentesTotal.Text = "$($ventes.Count) vente(s)  ·  " + (($totaux.GetEnumerator() | ForEach-Object { $_.Value.ToString('0.00', $Script:Fr) + ' ' + $_.Key }) -join ' + ') }
+
+    $demandes = @($d.demandes | Where-Object { $_ })
+    if (-not $demandes.Count) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'Aucun paiement en attente.'; $t.Foreground = [Windows.Media.Brushes]::Gray; $t.Margin = '0,6'; $null = $C.ListeDemandes.Children.Add($t) }
+    foreach ($x in $demandes) {
+        $info = @{ uid = [string]$x.uid; pack = [string]$x.pack; nom = [string]$x.nom }
+        $quand = ([DateTimeOffset]::FromUnixTimeSeconds([long]$x.date)).LocalDateTime.ToString('d MMM HH:mm', $Script:Fr)
+        $ok = New-BoutonAchat 'Débloquer' $info {
+            $i = $this.Tag
+            try { $null = Invoke-AdminServeur 'POST' (@{ uid = $i.uid; pack = $i.pack; nom = $i.nom } | ConvertTo-Json -Compress) '/admin/achats' }
+            catch { Show-Alerte 'Déblocage impossible' ([string]$_); return }
+            Show-Achats
+        }
+        $non = New-BoutonAchat 'Refuser' $info {
+            $i = $this.Tag
+            if (-not (Show-Alerte 'Refuser cette demande ?' "La demande de $($i.nom) pour « $(Get-NomPackId $i.pack) » sera retirée. Le joueur pourra en refaire une." $true 'Refuser')) { return }
+            try { $null = Invoke-AdminServeur 'DELETE' $null "/admin/achats?uid=$($i.uid)&pack=$([Uri]::EscapeDataString($i.pack))&demande=1" }
+            catch { Show-Alerte 'Refus impossible' ([string]$_); return }
+            Show-Achats
+        }
+        $null = $C.ListeDemandes.Children.Add((New-LigneAchat "$($x.nom)  ·  $(Get-NomPackId $x.pack)" "ID $($x.uid)  ·  le $quand  ·  vérifie le paiement avant de débloquer" @($ok, $non)))
+    }
+
+    $n = 0
+    if ($d.achats) {
+        foreach ($pr in $d.achats.PSObject.Properties) {
+            foreach ($pk in @($pr.Value.packs)) {
+                $n++
+                $info = @{ uid = [string]$pr.Name; pack = [string]$pk; nom = [string]$pr.Value.nom }
+                $retirer = New-BoutonAchat 'Retirer' $info {
+                    $i = $this.Tag
+                    if (-not (Show-Alerte 'Retirer l''accès ?' "$($i.nom) ne pourra plus télécharger « $(Get-NomPackId $i.pack) » (ce qui est déjà installé chez lui reste en place)." $true 'Retirer')) { return }
+                    try { $null = Invoke-AdminServeur 'DELETE' $null "/admin/achats?uid=$($i.uid)&pack=$([Uri]::EscapeDataString($i.pack))" }
+                    catch { Show-Alerte 'Retrait impossible' ([string]$_); return }
+                    Show-Achats
+                }
+                $null = $C.ListeAchats.Children.Add((New-LigneAchat "$($pr.Value.nom)  ·  $(Get-NomPackId $pk)" "ID $($pr.Name)" @($retirer)))
+            }
+        }
+    }
+    if (-not $n) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'Aucun pack débloqué pour le moment.'; $t.Foreground = [Windows.Media.Brushes]::Gray; $t.Margin = '0,6'; $null = $C.ListeAchats.Children.Add($t) }
 }
 
 function Invoke-Publication {
@@ -2250,7 +2468,9 @@ function Start-Studio {
             'GalerieS', 'BtnGalerieAjouter', 'SegPerf', 'SegReglages', 'TxtReglagesPack', 'ApercuCouleur', 'TxtCouleur', 'BtnCouleurAuto',
             'PageUne', 'ChoixUne', 'TxtUneLibelle', 'TxtProTitre', 'TxtProIndice', 'TxtProDate', 'TxtProDateInfo', 'BtnProRetirer',
             'ImgTeaser', 'BtnTeaser', 'BtnTeaserX',
-            'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage',
+            'PageStats', 'BtnStatsActualiser', 'TxtStatTotal', 'TxtStatTotalSous', 'TxtStatVotes', 'TxtStatVotesSous', 'ListeStatsVersions', 'ListeStatsSondage', 'ListeStatsPacks',
+            'PageAchats', 'BtnAchatsActualiser', 'TxtAchatsInfo', 'ListeDemandes', 'ListeAchats', 'TxtAchatUid', 'TxtAchatPack', 'BtnAchatDebloquer', 'TxtAchatAide',
+            'ZonePrix', 'TxtPrix', 'TxtPaiement', 'TxtPromoPrix', 'TxtPromoFin', 'TxtPromoInfo', 'ListeVentes', 'TxtVentesTotal',
             'SegSortie', 'ZoneDateSortie', 'TxtDateSortie', 'TxtDateSortieInfo', 'ZoneUneSortie', 'ChkUneSortie', 'ZoneCustom', 'ChkCustom',
             'SegSortieActu', 'TxtDateSortieActu', 'TxtDateSortieActuInfo', 'TxtUneProgramme'
     foreach ($n in $noms) { $Script:S[$n] = $win.FindName($n) }
@@ -2272,6 +2492,7 @@ function Start-Studio {
         [pscustomobject]@{ Nom = 'Actualités';  Icone = [string][char]0xE8BD; Page = 'PageActus' },
         [pscustomobject]@{ Nom = 'Sondage';     Icone = [string][char]0xE8FD; Page = 'PageSondage' },
         [pscustomobject]@{ Nom = 'Statistiques'; Icone = [string][char]0xE9D2; Page = 'PageStats' },
+        [pscustomobject]@{ Nom = 'Achats';      Icone = [string][char]0xE8C7; Page = 'PageAchats' },
         [pscustomobject]@{ Nom = 'Réglages';    Icone = [string][char]0xE713; Page = 'PageReglages' }
     )
     $C.Nav.ItemsSource = $Script:Pages
@@ -2303,6 +2524,9 @@ function Start-Studio {
     $C.TxtDescription.Add_TextChanged({ Set-ChampPack 'description' $Script:S.TxtDescription.Text })
     $C.TxtLien.Add_TextChanged({ Set-ChampPack 'lien' $Script:S.TxtLien.Text.Trim() })
     $C.TxtTaille.Add_TextChanged({ Set-ChampPack 'taille' $Script:S.TxtTaille.Text; if (-not $Script:Chargement) { $Script:S.LstPacks.Items.Refresh() } })
+    $C.TxtPrix.Add_TextChanged({ Set-ChampPack 'prix' $Script:S.TxtPrix.Text.Trim() })
+    $C.TxtPromoPrix.Add_TextChanged({ Set-PromoPack })
+    $C.TxtPromoFin.Add_TextChanged({ Set-PromoPack })
     $C.TxtVersion.Add_TextChanged({ Set-ChampPack 'version' $Script:S.TxtVersion.Text.Trim(); if (-not $Script:Chargement) { Update-ZoneNouveautes } })
     $C.TxtNouveautes.Add_TextChanged({
         if ($Script:Chargement) { return }
@@ -2383,6 +2607,16 @@ function Start-Studio {
         $Script:Cfg.PSObject.Properties.Remove('prochain_pack'); Set-Modifie; Show-Une
     })
     $C.BtnStatsActualiser.Add_Click({ Show-Stats })
+    $C.BtnAchatsActualiser.Add_Click({ Show-Achats })
+    $C.BtnAchatDebloquer.Add_Click({
+        $uid = $Script:S.TxtAchatUid.Text.Trim(); $pack = $Script:S.TxtAchatPack.Text.Trim().ToLower()
+        if ($uid -notmatch '^\d{15,22}$') { Show-Alerte 'ID invalide' 'L''ID Discord est un nombre de 17 à 20 chiffres (clic droit sur le joueur > Copier l''identifiant).'; return }
+        if (-not @($Script:ListePacks | Where-Object { [string]$_.id -eq $pack -and -not $_.perso })) { Show-Alerte 'Pack inconnu' 'Indique l''identifiant du pack (liste sous le formulaire).'; return }
+        try { $null = Invoke-AdminServeur 'POST' (@{ uid = $uid; pack = $pack } | ConvertTo-Json -Compress) '/admin/achats' }
+        catch { Show-Alerte 'Déblocage impossible' ([string]$_); return }
+        $Script:S.TxtAchatUid.Text = ''; $Script:S.TxtAchatPack.Text = ''
+        Show-Achats
+    })
     $C.BtnPackAjouter.Add_Click({
         # Nouveau pack en brouillon : rien n'apparaît chez les joueurs tant qu'il n'est pas prêt
         $null = $Script:ListePacks.Add([pscustomobject]@{ nom = 'Nouveau pack'; version = ''; taille = ''; description = ''; lien = ''; image = ''; avant = ''; apres = ''; dossier_gta = $false; sortie = 'brouillon' })
@@ -2513,6 +2747,8 @@ function Start-Studio {
     # Réglages
     $C.TxtDiscord.Text = [string]$Script:Cfg.discord
     $C.TxtDiscord.Add_TextChanged({ if (-not $Script:Chargement) { Set-Prop $Script:Cfg 'discord' $Script:S.TxtDiscord.Text.Trim(); Set-Modifie } })
+    $C.TxtPaiement.Text = [string]$Script:Cfg.lien_paiement
+    $C.TxtPaiement.Add_TextChanged({ if (-not $Script:Chargement) { Set-Prop $Script:Cfg 'lien_paiement' $Script:S.TxtPaiement.Text.Trim(); Set-Modifie } })
     # Absent ou vrai = décorations actives pendant les fêtes ; faux = coupées
     $C.ChkDecorations.IsChecked = -not ($Script:Cfg.PSObject.Properties['decorations'] -and $Script:Cfg.decorations -eq $false)
     $C.ChkDecorations.Add_Click({ Set-Prop $Script:Cfg 'decorations' ([bool]$Script:S.ChkDecorations.IsChecked); Set-Modifie })

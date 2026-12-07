@@ -26,6 +26,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Script:FichierConfig    = Join-Path $PSScriptRoot 'packs.json'
 $Script:FichierLogo      = Join-Path $PSScriptRoot 'logo.png'
 $Script:DossierParam     = Join-Path $env:APPDATA 'InstallateurPacksGFX'
+$Script:FichierConfigCache = Join-Path $Script:DossierParam 'config-distante.json'
 $Script:FichierParam     = Join-Path $Script:DossierParam 'parametres.json'
 $Script:FichierReglages  = Join-Path $env:APPDATA 'CitizenFX\gta5_settings.xml'
 $Script:DossierSauvRegl  = Join-Path $Script:DossierParam 'sauvegardes-reglages'
@@ -204,13 +205,28 @@ function Get-Config {
 
     # Config distante optionnelle : permet d'ajouter des packs sans redistribuer l'application
     if ($config.config_distante) {
+        # Dernière config reçue : ouverture immédiate, rafraîchie en arrière-plan une fois la fenêtre affichée
+        try {
+            if ([IO.File]::Exists($Script:FichierConfigCache)) {
+                $texte = [IO.File]::ReadAllText($Script:FichierConfigCache, [Text.Encoding]::UTF8)
+                $distante = ConvertFrom-ConfigDistante $texte $config
+                if ($distante) { $Script:TexteConfig = $texte; $Script:ConfigDuCache = $true; return $distante }
+            }
+        } catch { }
         try {
             $texte = Get-TexteWeb (Get-UrlConfigDistante $config) 4000
             $distante = ConvertFrom-ConfigDistante $texte $config
-            if ($distante) { $Script:TexteConfig = $texte; return $distante }
+            if ($distante) { $Script:TexteConfig = $texte; Save-ConfigCache $texte; return $distante }
         } catch { }
     }
     return $config
+}
+
+function Save-ConfigCache([string]$Texte) {
+    try {
+        if (-not [IO.Directory]::Exists($Script:DossierParam)) { $null = [IO.Directory]::CreateDirectory($Script:DossierParam) }
+        [IO.File]::WriteAllText($Script:FichierConfigCache, $Texte, (New-Object Text.UTF8Encoding $false))
+    } catch { }
 }
 
 function Get-UrlConfigDistante($Config) {
@@ -1463,7 +1479,11 @@ function Get-ResultatsSondage($Sondage) {
     if (-not $Sondage.resultats_csv) { return $null }
     $url = [string]$Sondage.resultats_csv
     $sep = if ($url.Contains('?')) { '&' } else { '?' }
-    $lignes = @(Get-TexteWeb ($url + $sep + 't=' + [DateTime]::UtcNow.Ticks) 6000 | ConvertFrom-Csv)
+    return ConvertTo-ResultatsSondage (Get-TexteWeb ($url + $sep + 't=' + [DateTime]::UtcNow.Ticks) 6000) $Sondage
+}
+
+function ConvertTo-ResultatsSondage([string]$Csv, $Sondage) {
+    $lignes = @($Csv | ConvertFrom-Csv)
     $compte = [ordered]@{}
     foreach ($o in @($Sondage.options)) { $compte[[string]$o] = 0 }
     foreach ($l in $lignes) {
@@ -1846,6 +1866,7 @@ function Complete-VerifFond($Res, [string]$JetonEnvoye) {
             if ($cfg) {
                 if ($Script:Config.serveur -and -not $cfg.serveur) { $cfg | Add-Member -NotePropertyName serveur -NotePropertyValue $Script:Config.serveur -Force }
                 $Script:TexteConfig = $Res.Config
+                Save-ConfigCache $Res.Config
                 $Script:Config = $cfg
                 $changeCatalogue = $true
                 # Catalogue visible + liens de mes packs déjà reçus du serveur
@@ -2235,13 +2256,10 @@ $Script:LibellesImpactMod = @{ leger = 'Léger'; moyen = 'Moyen'; lourd = 'Lourd
 # Routes Communauté du serveur (voir serveur/GUIDE.md, « Communauté : packs des joueurs »)
 $Script:RouteMesPacks = '/mes-packs'
 $Script:RouteCommunaute = '/communaute'
-# « Créer votre pack » : écran « Arrive bientôt » pour les joueurs tant que la composition n'est pas ouverte.
-# Sur le PC de l'admin (7734 Studio configuré avec la clé admin), le créateur est déjà visible pour le préparer.
+# « Créer votre pack » : retiré du menu pour le moment (le code reste en place).
+# $Script:CreateurActif = $true le remet ; $Script:ComposerBientot = $true affiche alors « Arrive bientôt » à la place.
+$Script:CreateurActif = $false
 $Script:ComposerBientot = $true
-try {
-    $regStudio = Join-Path $env:APPDATA '7734Studio\reglages.json'
-    if ([IO.File]::Exists($regStudio) -and ([IO.File]::ReadAllText($regStudio) | ConvertFrom-Json).cle_admin) { $Script:ComposerBientot = $false }
-} catch { }
 $Script:NomMaxCommu = 40
 
 function Invoke-ServeurRequete([string]$Methode, [string]$Chemin, $Corps = $null) {
@@ -2620,7 +2638,7 @@ function Get-MessageErreurCommu($Reponse) {
     $code = if ($Reponse -and $Reponse.Donnees) { [string]$Reponse.Donnees.erreur } else { '' }
     switch ($code) {
         'SESSION_INVALIDE'    { return 'Ta session Discord a expiré : reconnecte-toi.' }
-        'RESERVE_AUX_MEMBRES' { return 'Vos packs sont réservés aux membres du serveur Discord 7734.' }
+        'RESERVE_AUX_MEMBRES' { return 'Les packs customs sont réservés aux membres du serveur Discord 7734.' }
         'PACK_MODERE'         { return 'Ce pack a été retiré de Vos packs par l''admin : il reste privé.' }
         'TROP_DE_PACKS'       { return "Tu as déjà $(if ($Reponse.Donnees.max) { $Reponse.Donnees.max } else { 10 }) packs sur le serveur, le maximum. Supprimes-en un pour en publier un autre." }
         'TROP_DE_REQUETES'    { return 'Trop d''actions en peu de temps : réessaie dans quelques minutes.' }
@@ -2635,7 +2653,7 @@ function Test-ReponseOk($Reponse) { return $Reponse -and $Reponse.Statut -ge 200
 
 function Assert-Communaute {
     if (-not $Script:Config -or -not $Script:Config.serveur) { throw 'Le serveur 7734 n''est pas configuré.' }
-    if (-not (Get-SessionDiscord)) { throw 'Connecte-toi avec Discord pour utiliser Vos packs.' }
+    if (-not (Get-SessionDiscord)) { throw 'Connecte-toi avec Discord pour utiliser les packs customs.' }
 }
 
 function Get-CorpsPublication($Recette, [bool]$Public = $true) {
@@ -3526,8 +3544,15 @@ $Script:Xaml = @'
           <!-- Page : tous les packs (affiches) -->
           <!-- Page : mes packs en carrousel (modèle 9) : le pack choisi au centre, les autres inclinés sur les côtés,
                fond flou aux couleurs du pack -->
-          <ScrollViewer x:Name="PageCatalogue" VerticalScrollBarVisibility="Disabled" Visibility="Collapsed" Focusable="False">
-            <Grid x:Name="ScenePacks" ClipToBounds="True" Background="Transparent">
+          <ScrollViewer x:Name="PageCatalogue" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+           <Grid>
+            <StackPanel Margin="30,104,30,96" MaxWidth="1240">
+              <TextBlock Text="7734 Packs" Style="{StaticResource TitrePage}"/>
+              <TextBlock Text="Clique sur un pack pour voir ses images, l'avant / après et l'installer." FontSize="14" Foreground="{StaticResource Texte2}" Margin="2,6,0,0"/>
+              <WrapPanel x:Name="ListePacksOfficiels" Margin="0,24,0,0"/>
+              <TextBlock x:Name="TxtAucunPack" Text="Aucun pack pour le moment." FontSize="13" Foreground="{StaticResource Texte2}" Margin="6,0,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <Grid x:Name="ScenePacks" ClipToBounds="True" Background="Transparent" Visibility="Collapsed">
               <Border x:Name="CarFond" Margin="-90" Opacity="0.75">
                 <Border.Effect><BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/></Border.Effect>
               </Border>
@@ -3557,6 +3582,7 @@ $Script:Xaml = @'
                 <StackPanel x:Name="CarPoints" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,24,0,0"/>
               </StackPanel>
             </Grid>
+           </Grid>
           </ScrollViewer>
 
           <!-- Page : pack -->
@@ -3878,6 +3904,26 @@ $Script:Xaml = @'
                 </Grid>
               </Border>
 
+              <!-- QuantV : installation d'une nouvelle version (page dédiée, hors du menu) -->
+              <Border CornerRadius="16" Style="{StaticResource Verre}" Padding="20,18" Margin="0,12,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="44" Height="44" CornerRadius="12" Background="#26FF9F0A" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE898;" FontFamily="{StaticResource Icones}" FontSize="20" Foreground="#FF9F0A" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="16,0,16,0" VerticalAlignment="Center">
+                    <TextBlock Text="QuantV" FontSize="16" FontWeight="Bold" Foreground="{StaticResource Texte}"/>
+                    <TextBlock FontSize="12.5" Foreground="{StaticResource Texte2}" TextWrapping="Wrap" Margin="0,3,0,0"
+                               Text="Nouvelle version de QuantV ? Dépose le .zip de Patreon, l'app l'installe proprement."/>
+                  </StackPanel>
+                  <Button x:Name="BtnQuantV" Grid.Column="2" Style="{StaticResource Secondaire}" Content="Installer QuantV" VerticalAlignment="Center"/>
+                </Grid>
+              </Border>
+
               <!-- Points de restauration : chaque installation est une étape, on peut revenir à n'importe laquelle -->
               <TextBlock Text="Restaurer" Style="{StaticResource Rubrique}"/>
               <Border CornerRadius="12" Style="{StaticResource Verre}">
@@ -3997,7 +4043,7 @@ $Script:Xaml = @'
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                  <TextBlock Text="Vos packs" Style="{StaticResource TitrePage}"/>
+                  <TextBlock Text="Packs customs" Style="{StaticResource TitrePage}"/>
                 </StackPanel>
                 <Button x:Name="BtnComposerCommu" Grid.Column="1" Style="{StaticResource Pilule}" Content="Créer le mien" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"/>
               </Grid>
@@ -4418,7 +4464,9 @@ function Get-ImageApercu([string]$Lien) {
     if ($Lien -notmatch '://') {
         # Image fournie avec l'application (ex. "images/california.png")
         $local = Join-Path $PSScriptRoot $Lien
-        if (Test-Path -LiteralPath $local) { return $local } else { return $null }
+        if (Test-Path -LiteralPath $local) { return $local }
+        if (Test-Path -LiteralPath "$local.jpg") { return "$local.jpg" }   # version allégée embarquée par Construire-App.ps1
+        return $null
     }
     try {
         $id = Get-DriveId $Lien
@@ -4524,7 +4572,9 @@ function Show-Page([string]$Nom) {
 }
 
 function Select-Outil([string]$Page) {
+    if ($Page -eq 'PageComposer' -and -not $Script:CreateurActif) { return }
     $i = [array]::IndexOf(@($Script:Outils | ForEach-Object { $_.Page }), $Page)
+    if ($i -lt 0) { $Script:C.ListePacks.SelectedIndex = -1; Show-Page $Page; return }
     # Déjà sélectionné (ex. retour depuis la page d'un pack) : on affiche quand même la page
     if ($Script:C.ListeOutils.SelectedIndex -eq $i) { $Script:C.ListePacks.SelectedIndex = -1; Show-Page $Page; return }
     $Script:C.ListeOutils.SelectedIndex = $i
@@ -5531,8 +5581,30 @@ function New-Affiche($Pack, [int]$Index, [double]$Largeur, [double]$Hauteur, [bo
 
 function Update-Affiches {
     # Carrousel de la page « Packs »
-    if (-not $Script:C -or -not $Script:C.CarScene) { return }
-    Update-Carrousel @(Get-Couches $Script:CheminFiveM)
+    if (-not $Script:C -or -not $Script:C.ListePacksOfficiels) { return }
+    if ($Script:C.PageCatalogue.Visibility -ne 'Visible') { return }
+    Update-GrillePacks
+}
+
+function Update-GrillePacks {
+    # « 7734 Packs » : tous mes packs d'un coup d'œil, l'état de chacun sur sa carte
+    $C = $Script:C
+    $C.ListePacksOfficiels.Children.Clear()
+    $couches = @(Get-Couches $Script:CheminFiveM)
+    $une = Get-PackALaUne
+    for ($i = 0; $i -lt $Script:Packs.Count; $i++) {
+        $p = $Script:Packs[$i]
+        if (Test-PackCustom $p) { continue }
+        $etat = switch (Get-EtatPack $p $couches) {
+            'ajour' { 'Installé  ✓' }
+            'maj'   { 'Mise à jour disponible' }
+            default { if (Get-TelechargementInterrompu $p) { 'Téléchargement à reprendre' } else { '' } }
+        }
+        $kicker = if ($une -and [string]$une.nom -eq [string]$p.nom) { 'PACK DU MOIS' } else { 'PACK GRAPHIQUE' }
+        if ($etat) { $kicker += "  ·  $etat" }
+        $null = $C.ListePacksOfficiels.Children.Add((New-CartePackCustom $p $kicker $i '#FF7A93'))
+    }
+    $C.TxtAucunPack.Visibility = if ($C.ListePacksOfficiels.Children.Count -eq 0) { 'Visible' } else { 'Collapsed' }
 }
 
 # ---- Carrousel de la page « Packs » (modèle 9) : pack choisi au centre, voisins réduits et inclinés,
@@ -5916,7 +5988,15 @@ function Show-ResultatsSondage($Sondage, [string]$MonVote) {
     $C.ListeChoix.Children.Clear()
     $C.BtnVoter.Visibility = 'Collapsed'
     $r = $null
-    try { $r = Get-ResultatsSondage $Sondage } catch { }
+    # Résultats lus en arrière-plan (gardés 1 min) : l'accueil s'affiche sans attendre la feuille Google
+    $memo = $Script:ResultatsSondage
+    if ($memo -and $memo.Id -eq [string]$Sondage.id) { $r = $memo.R }
+    if (-not $memo -or $memo.Id -ne [string]$Sondage.id -or ((Get-Date) - $memo.Date).TotalSeconds -ge 60) { Start-LectureSondage $Sondage }
+    if (-not $r -and $Script:TacheSondage) {
+        $C.TxtSondageSous.Text = 'Merci pour ton vote ! Chargement des résultats…'
+        $C.TxtSondageInfo.Text = ''
+        return
+    }
     if ($r -and $r.Total -gt 0) {
         $C.TxtSondageSous.Text = "Merci pour ton vote ! Résultats en direct  ·  $($r.Total) vote$(if ($r.Total -gt 1) { 's' })"
         foreach ($o in @($Sondage.options)) {
@@ -5948,6 +6028,40 @@ function Show-ResultatsSondage($Sondage, [string]$MonVote) {
     } else {
         $C.TxtSondageSous.Text = "Merci, ton vote pour « $MonVote » est bien enregistré !"
         $C.TxtSondageInfo.Text = 'Les résultats seront annoncés sur le Discord.'
+    }
+}
+
+function Start-LectureSondage($Sondage) {
+    if ($Script:TacheSondage -or -not $Sondage.resultats_csv) { return }
+    $url = [string]$Sondage.resultats_csv
+    $sep = if ($url.Contains('?')) { '&' } else { '?' }
+    $wc = New-Object Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = '7734-PacksGFX'
+    $Script:TacheSondage = @{ Sondage = $Sondage; Tache = $wc.DownloadStringTaskAsync($url + $sep + 't=' + [DateTime]::UtcNow.Ticks); Debut = Get-Date }
+    if (-not $Script:MinuteurSondage) {
+        $Script:MinuteurSondage = New-Object Windows.Threading.DispatcherTimer
+        $Script:MinuteurSondage.Interval = [TimeSpan]::FromMilliseconds(150)
+        $Script:MinuteurSondage.Add_Tick({ Receive-LectureSondage })
+    }
+    $Script:MinuteurSondage.Start()
+}
+
+function Receive-LectureSondage {
+    $t = $Script:TacheSondage
+    if (-not $t) { $Script:MinuteurSondage.Stop(); return }
+    $fini = $t.Tache.IsCompleted
+    if (-not $fini -and ((Get-Date) - $t.Debut).TotalSeconds -lt 10) { return }
+    $Script:MinuteurSondage.Stop()
+    $Script:TacheSondage = $null
+    $r = $null
+    if ($fini -and -not $t.Tache.IsFaulted -and -not $t.Tache.IsCanceled) { try { $r = ConvertTo-ResultatsSondage $t.Tache.Result $t.Sondage } catch { } }
+    $Script:ResultatsSondage = @{ Id = [string]$t.Sondage.id; R = $r; Date = Get-Date }
+    # Toujours le même sondage et déjà voté : on affiche les résultats
+    $s = $Script:Config.sondage
+    if ($s -and [string]$s.id -eq [string]$t.Sondage.id) {
+        $vote = Get-MonVote $s
+        if ($vote) { Show-ResultatsSondage $s $vote }
     }
 }
 
@@ -5987,7 +6101,7 @@ function Start-ChargementVitrine {
     $Script:MinuteurVitrine.Start()
 }
 
-function New-CartePackCustom($Pack, [string]$Kicker, $Index = $null) {
+function New-CartePackCustom($Pack, [string]$Kicker, $Index = $null, [string]$CouleurKicker = '#8EB4FF') {
     # Carte d'un pack custom dans « Vos packs ». Sans index : simple vitrine (pack fait pour un autre joueur)
     $carte = New-Object Windows.Controls.Border
     $carte.Width = 392; $carte.Height = 220
@@ -6006,17 +6120,17 @@ function New-CartePackCustom($Pack, [string]$Kicker, $Index = $null) {
     $null = $g.Children.Add($voile)
     $sp = New-Object Windows.Controls.StackPanel
     $sp.VerticalAlignment = 'Bottom'; $sp.Margin = New-Object Windows.Thickness(18, 0, 18, 16)
-    $null = $sp.Children.Add((New-Texte $Kicker 11 'Bold' '#8EB4FF'))
+    $null = $sp.Children.Add((New-Texte $Kicker 11 'Bold' $CouleurKicker))
     $nom = New-Texte ((Split-NomPack ([string]$Pack.nom)).Nom) 24 'Bold' '#FFFFFF'
     $nom.FontFamily = New-Object Windows.Media.FontFamily('Bahnschrift'); $nom.TextTrimming = 'CharacterEllipsis'
     $null = $sp.Children.Add($nom)
-    $meta = @(@($(if ($Pack.version) { "Version $($Pack.version)" }), [string]$Pack.taille) | Where-Object { $_ }) -join '  ·  '
+    $meta = @(@($(if ($Pack.version) { "Version $($Pack.version)" }), [string]$Pack.taille, $(if ($Pack.performance) { switch ([string]$Pack.performance) { 'leger' { 'FPS léger' } 'moyen' { 'FPS moyen' } 'lourd' { 'FPS lourd' } } })) | Where-Object { $_ }) -join '  ·  '
     if ($meta) { $null = $sp.Children.Add((New-Texte $meta 12 'Normal' '#C7C7CC')) }
     $null = $g.Children.Add($sp)
     $carte.Child = $g
     if ($null -ne $Index) {
         $carte.Cursor = 'Hand'; $carte.Tag = $Index
-        $carte.Add_MouseLeftButtonUp({ param($s, $e) $Script:C.ListePacks.SelectedIndex = [int]$s.Tag })
+        $carte.Add_MouseLeftButtonUp({ param($s, $e) $Script:C.ListePacks.SelectedIndex = -1; $Script:C.ListePacks.SelectedIndex = [int]$s.Tag })
     }
     return $carte
 }
@@ -6870,12 +6984,11 @@ $Script:EtapesTuto = @(
        Texte = 'Laissez-la activée : vos anciens mods, ReShade et ENB sont mis de côté (jamais supprimés) pour éviter les mélanges entre packs.' },
     @{ Cible = 'outil:PageComposer'; Titre = 'Créez votre pack'
        Texte = 'Bientôt : composez votre propre pack, mod par mod, et partagez-le avec les joueurs du Discord.' },
-    @{ Cible = 'outil:PageCommu'; Titre = 'Vos packs'
+    @{ Cible = 'outil:PageCommu'; Titre = 'Packs customs'
        Texte = 'Les packs customs : les vôtres et ceux faits pour les autres joueurs. Vous pouvez aussi y commander le vôtre.' },
-    @{ Cible = 'outil:PageImport'; Titre = 'QuantV update'
-       Texte = 'Nouvelle version de QuantV ? Glissez le .zip ici : l''application suit la procédure officielle (Part1, Part2, options) et met l''ancien ReShade de côté.' },
+
     @{ Cible = 'outil:PageParametres'; Titre = 'Un souci ? Paramètres'
-       Texte = 'Passez en vanilla, revenez à n''importe quel point de restauration ou videz le cache de FiveM.' },
+       Texte = 'Passez en vanilla, installez une nouvelle version de QuantV, revenez à n''importe quel point de restauration ou videz le cache de FiveM.' },
     @{ Cible = $null; Logo = $true; Titre = 'C''est parti !'
        Texte = 'Choisissez votre pack et cliquez sur Installer. Vous pourrez revoir ce tutoriel à tout moment depuis Paramètres.' }
 )
@@ -6900,7 +7013,8 @@ function Start-Tuto {
     $Script:Fenetre.UpdateLayout()
     $Script:EtapesActives = @($Script:EtapesTuto | Where-Object {
         -not (($_.Cible -eq 'propre' -and $C.LignePropre.Visibility -ne 'Visible') -or
-              ($_.Cible -in 'packs', 'installer' -and $Script:Packs.Count -eq 0))
+              ($_.Cible -in 'packs', 'installer' -and $Script:Packs.Count -eq 0) -or
+              ($_.Cible -eq 'outil:PageComposer' -and -not $Script:CreateurActif))
     })
     $Script:EtapeTuto = 0
     $C.Tuto.Visibility = 'Visible'
@@ -7155,7 +7269,7 @@ function Start-Interface {
     }
 
     $Script:C = @{}
-    $noms = 'TxtMoisMeta', 'PageCatalogue', 'ScenePacks', 'CarFond', 'CarScene', 'CarPrec', 'CarSuiv', 'CarInfo', 'CarSur', 'CarNom', 'CarMeta', 'CarInstaller', 'CarVoir', 'CarPoints', 'BtnAvantApres', 'BarreOutils', 'ZoneAvis', 'TxtAvisMoyenne', 'TxtAvisEtoiles', 'TxtAvisNombre', 'TxtAvisFormTitre', 'EtoilesAvis', 'TxtAvisTexte', 'BtnAvisSupprimer', 'BtnAvisPublier', 'TxtAvisInfo', 'ListeAvis', 'TxtCheminGta', 'BtnOuvrirGta', 'BtnParcourirGta', 'Bienvenue', 'BienvenueLogo', 'BienvenueEtape', 'BienvenueTitre', 'BienvenueTexte', 'EtapeDiscord', 'BtnBienvenueDiscord', 'TxtBtnBienvenue', 'TxtBienvenueStatut', 'EtapeDossiers', 'TxtEtatFiveM', 'TxtBienvenueFiveM', 'BtnBienvenueFiveM', 'TxtEtatGta', 'TxtBienvenueGta', 'BtnBienvenueGta', 'BtnBienvenueContinuer', 'RondCompte', 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCompte', 'CarteHero', 'Cadre', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtInstalle', 'TxtInstalleDate',
+    $noms = 'TxtMoisMeta', 'PageCatalogue', 'ListePacksOfficiels', 'TxtAucunPack', 'BtnQuantV', 'ScenePacks', 'CarFond', 'CarScene', 'CarPrec', 'CarSuiv', 'CarInfo', 'CarSur', 'CarNom', 'CarMeta', 'CarInstaller', 'CarVoir', 'CarPoints', 'BtnAvantApres', 'BarreOutils', 'ZoneAvis', 'TxtAvisMoyenne', 'TxtAvisEtoiles', 'TxtAvisNombre', 'TxtAvisFormTitre', 'EtoilesAvis', 'TxtAvisTexte', 'BtnAvisSupprimer', 'BtnAvisPublier', 'TxtAvisInfo', 'ListeAvis', 'TxtCheminGta', 'BtnOuvrirGta', 'BtnParcourirGta', 'Bienvenue', 'BienvenueLogo', 'BienvenueEtape', 'BienvenueTitre', 'BienvenueTexte', 'EtapeDiscord', 'BtnBienvenueDiscord', 'TxtBtnBienvenue', 'TxtBienvenueStatut', 'EtapeDossiers', 'TxtEtatFiveM', 'TxtBienvenueFiveM', 'BtnBienvenueFiveM', 'TxtEtatGta', 'TxtBienvenueGta', 'BtnBienvenueGta', 'BtnBienvenueContinuer', 'RondCompte', 'TxtKickerPack', 'CarteCompte', 'TxtCompteInitiale', 'TxtCompteNom', 'TxtCompteSous', 'BtnCompte', 'CarteHero', 'Cadre', 'CadreGalerie', 'BadgeEtiquette', 'TxtEtiquette', 'Cote', 'Pages', 'BtnFermer', 'BtnReduire', 'LogoPetit', 'TxtTitre', 'TxtInstalle', 'TxtInstalleDate',
             'ListePacks', 'ListeOutils', 'PagePack', 'PageImport', 'PageParametres', 'ChkNotifs', 'TxtVersionApp', 'BtnVerifMaj', 'BtnRevoirTuto', 'ZoneActus', 'GrilleInfos',
             'LignePropre', 'TxtPropre', 'TxtPropreSous', 'ChkPropre',
             'HeroGrille', 'HeroFond', 'HeroCouverture', 'TxtNomPack', 'TxtVersion', 'BtnInstaller', 'TxtDesc', 'TxtChemin', 'BtnOuvrir', 'BtnParcourir',
@@ -7240,6 +7354,7 @@ function Start-Interface {
     })
     $C.ScenePacks.Add_SizeChanged({ if ($Script:CartesCarrousel) { Set-IndexCarrousel $Script:IndexCarrousel -SansAnimation } })
     $C.BtnAvantApres.Add_Click({ $Script:C.ZoneComparateur.BringIntoView() })
+    $C.BtnQuantV.Add_Click({ Reset-PageImport; Select-Outil 'PageImport' })
 
     # Logo et icône
     # Bannière : coins arrondis (le fond flou déborde volontairement, on le découpe)
@@ -7274,6 +7389,7 @@ function Start-Interface {
         try {
             Send-VoteSondage $Script:Config.sondage $choix
             Set-Parametre "vote_$($Script:Config.sondage.id)" $choix
+            $Script:ResultatsSondage = $null
             Update-ActusSondage
         } catch {
             $Script:C.BtnVoter.Content = 'Voter'
@@ -7303,16 +7419,16 @@ function Start-Interface {
     if (Test-Path -LiteralPath $fv) { $Script:VersionApp = (Get-Content -LiteralPath $fv -Raw).Trim() }
 
     # Listes de la barre latérale (packs publics + packs perso du joueur connecté)
-    if ($Script:Config.serveur -and (Get-SessionDiscord)) { try { $null = Update-PacksPerso } catch { } }
+    if (-not $Script:ConfigDuCache -and $Script:Config.serveur -and (Get-SessionDiscord)) { try { $null = Update-PacksPerso } catch { } }
     Update-ListePacks
     $Script:Outils = @(
         [pscustomobject]@{ Nom = 'Accueil';          Icone = [string][char]0xE80F; Page = 'PageAccueil';    Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = '7734 Packs';       Icone = [string][char]0xE8F1; Page = 'PageCatalogue';  Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Créer votre pack'; Icone = [string][char]0xE71D; Page = 'PageComposer';   Badge = [Windows.Visibility]::Collapsed },
-        [pscustomobject]@{ Nom = 'Vos packs';        Icone = [string][char]0xE716; Page = 'PageCommu';      Badge = [Windows.Visibility]::Collapsed },
-        [pscustomobject]@{ Nom = 'QuantV';           Icone = [string][char]0xE898; Page = 'PageImport';     Badge = [Windows.Visibility]::Collapsed },
+        [pscustomobject]@{ Nom = 'Packs customs';    Icone = [string][char]0xE716; Page = 'PageCommu';      Badge = [Windows.Visibility]::Collapsed },
         [pscustomobject]@{ Nom = 'Paramètres';       Icone = [string][char]0xE713; Page = 'PageParametres'; Badge = [Windows.Visibility]::Collapsed }
     )
+    if (-not $Script:CreateurActif) { $Script:Outils = @($Script:Outils | Where-Object { $_.Page -ne 'PageComposer' }) }
     $C.ListeOutils.ItemsSource = $Script:Outils
     $C.ListeAccueil.ItemsSource = @([pscustomobject]@{ Nom = 'À la une'; Icone = [string][char]0xE734 })
 
@@ -7559,11 +7675,6 @@ function Start-Interface {
 
     # ---- Démarrage
     if ($Script:Packs.Count -gt 0) {
-        # On ouvre sur le pack installé s'il y en a un, sinon sur le premier
-        $couches = @(Get-Couches $Script:CheminFiveM)
-        $iInstalle = 0
-        for ($i = 0; $i -lt $Script:Packs.Count; $i++) { if ((Get-EtatPack $Script:Packs[$i] $couches) -ne 'absent') { $iInstalle = $i } }
-        $C.ListePacks.SelectedIndex = $iInstalle
         # On ouvre sur « À la une » (pack du mois, prochain pack, dernière actu)
         Select-Outil 'PageAccueil'
     } else { Select-Outil 'PageImport' }
@@ -7602,6 +7713,8 @@ function Start-Interface {
     elseif ($CaptureAccueil) { Show-Bienvenue $CaptureAccueil }
     if (-not $Capture) {
         $win.Add_ContentRendered({
+            # 0. Config et packs perso à jour (en arrière-plan) quand l'appli s'est ouverte sur la config gardée
+            if ($Script:ConfigDuCache) { try { Start-VerifFond } catch { } }
             # 1. Nouvelle version de l'application ?  2. Nouvelle version du pack installé ?  3. Tutoriel (premier lancement)
             try { Invoke-VerifMiseAJour } catch { Write-Journal "Vérification des mises à jour impossible : $($_.Exception.Message)" }
             if ($Script:TutoAFaire -and $Script:Fenetre.IsVisible) { Start-Tuto }

@@ -8,3 +8,8 @@ apercu-*.png
 
 # Raccourcis (contiennent le chemin du PC)
 *.lnk
+
+# Compilation de l app C# (dossier app)
+app/bin/
+app/obj/
+app/Controles.g.cs

@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 7734 compilé : .NET Framework 4.8 (présent sur tout Windows 10 / 11, rien à installer pour les joueurs) -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>7734</AssemblyName>
+    <RootNamespace>Sept734</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\icone.ico</ApplicationIcon>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>7734 Packs</Product>
+    <Company>7734</Company>
+    <Description>7734 Packs graphiques FiveM</Description>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>embedded</DebugType>
+    <Prefer32Bit>false</Prefer32Bit>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Management" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\source\BarreDesTaches.cs" Link="BarreDesTaches.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Fenetre.xaml" LogicalName="Fenetre.xaml" />
+    <EmbeddedResource Include="..\packs.json" LogicalName="packs.json" />
+    <EmbeddedResource Include="..\logo.png" LogicalName="logo.png" />
+    <EmbeddedResource Include="..\version.txt" LogicalName="version.txt" />
+    <!-- Images allégées par Construire-App.ps1 (sortie\images-app), sous le nom images\<original>.jpg -->
+    <EmbeddedResource Include="..\sortie\images-app\*.jpg" LogicalName="images\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Originaux sans version allégée (transparence réelle, ou JPEG déjà léger) : embarqués tels quels -->
+  <Target Name="ImagesOriginales" BeforeTargets="PrepareForBuild">
+    <ItemGroup>
+      <ImageOriginale Include="..\images\*" />
+      <EmbeddedResource Include="@(ImageOriginale)" Condition="!Exists('..\sortie\images-app\%(Filename)%(Extension).jpg')" LogicalName="images\%(Filename)%(Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

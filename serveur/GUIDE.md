@@ -94,6 +94,57 @@ Chaque demande arrive avec le pseudo du joueur, son identifiant (à coller dans 
 le nom du pack, le style, la priorité FPS et son message. Une demande par compte toutes les 30 minutes au maximum.
 Sans ce réglage, l'appli affiche « Commandes fermées ».
 
+## 9. VIP et packs payants (v2.2)
+
+Un de mes packs **sans prix** reste gratuit pour tous les membres du serveur. Un pack **avec un prix** n'est donné
+qu'aux membres qui ont le rôle VIP, et aux joueurs pour qui tu l'as débloqué après paiement.
+
+1. **Mettre à jour le Worker** : Cloudflare > Worker `7734-packs` > **Edit code**, colle le nouveau `serveur/worker.js`, **Deploy**.
+2. **Rôle VIP** : sur Discord, active le **mode développeur** (Paramètres utilisateur > Avancés), puis Paramètres du serveur >
+   **Rôles** > clic droit sur ton rôle VIP > **Copier l'identifiant du rôle**.
+   Cloudflare : **Settings** > **Variables and Secrets** > **Add** : `DISCORD_ROLE_VIP`, type **Text**, valeur = l'identifiant. **Deploy**.
+3. **7734 Studio** > Réglages : colle ton **lien de paiement** (PayPal.me, Ko-fi...). Page Packs : remplis le **Prix** des packs payants.
+   Puis **Publier** (les prix partent sur le serveur à ce moment-là).
+
+Au quotidien :
+- Donner ou retirer le rôle VIP sur Discord suffit. L'appli le voit à la reconnexion, ou au plus tard 12 h après.
+- Un joueur non VIP clique sur un pack payant : l'appli affiche le prix, ouvre ton lien de paiement, puis il clique sur
+  **J'ai payé**. La demande arrive dans le salon des commandes (si le webhook de la section 8 est réglé) et dans
+  7734 Studio > **Achats**. Vérifie le paiement, puis **Débloquer** : le joueur est prévenu dans l'appli et peut installer.
+- **Retirer** coupe l'accès au téléchargement (ce qui est déjà installé chez lui reste en place).
+- Statistiques > **Installations par pack** : combien de joueurs ont installé chacun de mes packs (affiché aussi dans l'appli).
+
+## 10. Paiement PayPal avec déblocage immédiat (v2.2)
+
+Sans PayPal configuré, l'appli garde le paiement manuel de la section 9. Avec PayPal, le joueur paie et le pack
+se débloque tout seul, sans que tu aies à intervenir.
+
+1. **Créer l'appli PayPal** : https://developer.paypal.com > connecte-toi avec ton compte PayPal (Business conseillé) >
+   **Apps & Credentials**. En haut, choisis **Sandbox** pour commencer. **Create App**, type *Merchant*.
+   Note le **Client ID** et le **Secret** (ne les colle jamais dans Discord ni sur GitHub).
+2. **Cloudflare** : Worker `7734-packs` > **Settings** > **Variables and Secrets** > **Add** :
+   - `PAYPAL_CLIENT_ID`, type **Text**, valeur = Client ID
+   - `PAYPAL_SECRET`, type **Secret**, valeur = Secret
+   Puis **Edit code**, colle le nouveau `serveur/worker.js`, **Deploy**.
+3. **Tester en sandbox** : sur developer.paypal.com > **Sandbox accounts**, un compte *Personal* de test existe déjà
+   (email et mot de passe dans ses détails). Dans l'appli, avec un compte Discord sans rôle VIP, achète un pack payant
+   et paie avec ce compte de test : le pack doit se débloquer tout seul, et la vente apparaît dans 7734 Studio > **Achats**.
+4. **Passer aux vrais paiements** : sur developer.paypal.com, bascule en **Live**, crée une appli Live et remplace
+   `PAYPAL_CLIENT_ID` et `PAYPAL_SECRET` par les valeurs Live. Ajoute `PAYPAL_MODE` (Text) = `live`. **Deploy**.
+   7734 Studio > Achats indique le mode actif (test ou réel).
+
+Comment ça marche :
+- Le serveur crée la commande PayPal au prix enregistré (promo comprise). Le prix envoyé par l'appli n'est jamais utilisé.
+- Après paiement, le serveur encaisse la commande et vérifie que PayPal confirme le paiement **et** que le montant et la
+  devise sont exacts, puis débloque le pack. Une même commande ne peut débloquer qu'une fois.
+- Si le joueur ferme son navigateur trop tôt, l'appli termine la vérification toute seule au prochain contrôle.
+- Chaque vente est notée dans 7734 Studio > Achats et envoyée dans le salon des commandes si le webhook
+  de la section 8 est réglé.
+- Remboursement : rembourse depuis ton compte PayPal, puis **Retirer** l'accès dans 7734 Studio > Achats.
+
+**Promo** : page Packs, sous le Prix, remplis **Prix promo** et **Fin de la promo** (ex. `24/12/2026 23:59`), puis **Publier**.
+L'appli affiche l'ancien prix barré et la date de fin. À la date de fin, le prix normal revient tout seul.
+
 ## Utilisation au quotidien
 
 **Mes packs :** comme avant dans 7734 Studio (lien Google Drive, image, etc.), puis **Publier**.
@@ -226,6 +277,8 @@ Mauvaise clé : `403 CLE_ADMIN_INVALIDE`. Id inconnu : `404 PACK_INCONNU`.
 ### Tests
 
 `node serveur/tests/test_worker.mjs serveur/worker.js` lance tous les tests (Discord et KV simulés).
+`node serveur/tests/test_vip.mjs serveur/worker.js` teste les VIP, les packs payants et les compteurs.
+`node serveur/tests/test_paypal.mjs serveur/worker.js` teste PayPal (simulé), les promos et les ventes.
 `node serveur/tests/serveur_local.mjs serveur/worker.js` sert le Worker sur `http://127.0.0.1:8787` pour brancher
 l'appli en local (code Discord `BON` = membre, `AUTRE` = non membre).
 

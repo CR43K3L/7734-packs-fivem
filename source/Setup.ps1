@@ -37,8 +37,21 @@ function Get-VersionInstallee {
     try { return (Get-ItemProperty -LiteralPath $Script:CleReg -ErrorAction Stop).DisplayVersion } catch { return $null }
 }
 
-function Wait-AppFermee([int]$Secondes) {
+function Send-CommandeApp([string]$Commande) {
+    # 7734 reste ouvert dans la zone de notification : on lui demande de quitter par son tube nommé
+    try {
+        $t = New-Object IO.Pipes.NamedPipeClientStream('.', 'Installateur7734PacksGFX', [IO.Pipes.PipeDirection]::Out)
+        try {
+            $t.Connect(1500)
+            $b = [Text.Encoding]::UTF8.GetBytes($Commande)
+            $t.Write($b, 0, $b.Length); $t.Flush()
+        } finally { $t.Dispose() }
+    } catch { }
+}
+
+function Wait-AppFermee([int]$Secondes, [string]$Commande = 'quitter') {
     # L'application doit être fermée pour remplacer ses fichiers
+    if (Get-Process -Name '7734' -ErrorAction SilentlyContinue) { Send-CommandeApp $Commande }
     $fin = (Get-Date).AddSeconds($Secondes)
     while ((Get-Process -Name '7734' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $fin) {
         Start-Sleep -Milliseconds 300
@@ -59,7 +72,7 @@ function New-Raccourci([string]$Chemin) {
 
 function Install-App([bool]$Bureau) {
     Set-Etape 5 'Fermeture de 7734…'
-    if (-not (Wait-AppFermee 20)) { throw '7734 est encore ouvert. Fermez l''application puis réessayez.' }
+    if (-not (Wait-AppFermee 20)) { throw '7734 est encore ouvert. Quittez-le (clic droit sur son icône près de l''horloge > Quitter) puis réessayez.' }
 
     Set-Etape 25 'Copie des fichiers…'
     [IO.Directory]::CreateDirectory($Script:Dossier) | Out-Null
@@ -93,7 +106,9 @@ function Install-App([bool]$Bureau) {
 
 function Uninstall-App {
     Set-Etape 10 'Fermeture de 7734…'
-    if (-not (Wait-AppFermee 20)) { throw '7734 est encore ouvert. Fermez l''application puis réessayez.' }
+    if (-not (Wait-AppFermee 20 'desinstaller')) { throw '7734 est encore ouvert. Quittez-le (clic droit sur son icône près de l''horloge > Quitter) puis réessayez.' }
+    # Lancement au démarrage : déjà retiré par l'appli si elle était ouverte, sinon on essaie ici (sans droits, peut échouer)
+    try { & schtasks.exe /Delete /F /TN '7734 Packs' 2>$null | Out-Null } catch { }
     Set-Etape 40 'Suppression des raccourcis…'
     foreach ($l in $Script:LnkBureau, $Script:LnkMenu) { if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force } }
     Set-Etape 60 'Suppression des fichiers…'
