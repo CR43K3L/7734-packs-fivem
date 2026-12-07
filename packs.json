@@ -137,6 +137,19 @@
                       "sortie":  "2026-12-05T10:42:16+01:00",
                       "performance":  "lourd",
                       "id":  "pack-winter-2"
+                  },
+                  {
+                      "nom":  "PACK CUSTOM TWIX",
+                      "version":  "1.0",
+                      "taille":  "3,5 Go",
+                      "description":  "",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  true,
+                      "sortie":  "2026-12-07T09:47:01+01:00",
+                      "custom":  true,
+                      "id":  "pack-custom-twix"
                   }
               ],
     "actus":  [
