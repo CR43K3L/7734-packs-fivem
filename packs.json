@@ -30,7 +30,8 @@
                                                "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/california-apres-1.png"
                                            }
                                        ],
-                      "id":  "california"
+                      "id":  "california",
+                      "prix":  "9,99"
                   },
                   {
                       "nom":  "Las Vegas [ BUG QuantV ]",
@@ -48,7 +49,8 @@
                                   ],
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-avant.png",
                       "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/las-vegas-apres.png",
-                      "id":  "las-vegas-bug-quantv"
+                      "id":  "las-vegas-bug-quantv",
+                      "prix":  "9,99"
                   },
                   {
                       "nom":  "New York",
@@ -67,7 +69,8 @@
                                        ],
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-avant-1.png",
                       "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png",
-                      "id":  "new-york"
+                      "id":  "new-york",
+                      "prix":  "9,99"
                   },
                   {
                       "nom":  "Miami [ BUG QuantV ]",
@@ -82,7 +85,8 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-2.png",
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-3.png"
                                   ],
-                      "id":  "miami-bug-quantv"
+                      "id":  "miami-bug-quantv",
+                      "prix":  "9,99"
                   },
                   {
                       "nom":  "PACK WINTER #1",
@@ -99,20 +103,8 @@
 
                                   ],
                       "id":  "pack-winter-1",
-                      "une_a_sortie":  true
-                  },
-                  {
-                      "nom":  "PACK CUSTOM ZEVOX",
-                      "version":  "1.1",
-                      "taille":  "605 Mo",
-                      "description":  "PACK OPTI DIAMOND LEGIT ",
-                      "image":  "",
-                      "avant":  "",
-                      "apres":  "",
-                      "dossier_gta":  false,
-                      "performance":  "leger",
-                      "id":  "pack-custom-zevox",
-                      "custom":  true
+                      "une_a_sortie":  true,
+                      "prix":  "9,99"
                   },
                   {
                       "nom":  "PACK OPTI",
@@ -124,7 +116,8 @@
                       "apres":  "",
                       "dossier_gta":  false,
                       "sortie":  "2026-12-05T20:46:06+01:00",
-                      "id":  "pack-opti"
+                      "id":  "pack-opti",
+                      "prix":  "4,99"
                   },
                   {
                       "nom":  "PACK WINTER #2",
@@ -137,22 +130,8 @@
                       "dossier_gta":  true,
                       "sortie":  "2026-12-05T10:42:16+01:00",
                       "performance":  "lourd",
-                      "id":  "pack-winter-2"
-                  },
-                  {
-                      "nom":  "PACK CUSTOM TWIX",
-                      "version":  "1.0",
-                      "taille":  "3,5 Go",
-                      "description":  "",
-                      "image":  "",
-                      "avant":  "",
-                      "apres":  "",
-                      "dossier_gta":  true,
-                      "sortie":  "2026-12-07T09:47:01+01:00",
-                      "custom":  true,
-                      "id":  "pack-custom-twix",
-                      "performance":  "moyen",
-                      "reglages":  "Ultra"
+                      "id":  "pack-winter-2",
+                      "prix":  "9,99"
                   }
               ],
     "actus":  [
