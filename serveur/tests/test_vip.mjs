@@ -15,7 +15,9 @@ const env = {
 // Joueurs (ids Discord à 18 chiffres) : VIP (rôle 555), MEMBRE (sans rôle), DEHORS (pas sur le serveur)
 const VIP = '100000000000000001', MEMBRE = '100000000000000002', DEHORS = '100000000000000003';
 const roles = { [VIP]: ['555', '777'], [MEMBRE]: ['777'] };
-const codes = { V: VIP, M: MEMBRE, D: DEHORS };
+const COMMU = '100000000000000004';
+const commu = { [COMMU]: ['555'], [VIP]: [] };   // serveur communauté 888 : même id de rôle que le VIP, ne doit rien donner
+const codes = { V: VIP, M: MEMBRE, D: DEHORS, C: COMMU };
 const webhooks = [];
 const vraiFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => {
@@ -29,6 +31,7 @@ globalThis.fetch = async (url, opts = {}) => {
   const qui = (opts.headers?.Authorization || '').replace('Bearer acc-', '');
   if (url === 'https://discord.com/api/v10/users/@me') return new Response(JSON.stringify({ id: qui, username: 'j' + qui, global_name: 'Joueur ' + qui.slice(-1), avatar: null }));
   if (url === 'https://discord.com/api/v10/users/@me/guilds/999/member') return roles[qui] ? new Response(JSON.stringify({ roles: roles[qui] })) : new Response('{}', { status: 404 });
+  if (url === 'https://discord.com/api/v10/users/@me/guilds/888/member') return commu[qui] ? new Response(JSON.stringify({ roles: commu[qui] })) : new Response('{}', { status: 404 });
   if (url === 'https://webhook.test') { webhooks.push(JSON.parse(opts.body)); return new Response('', { status: 204 }); }
   return vraiFetch(url, opts);
 };
@@ -119,6 +122,20 @@ await req('/telechargement', { method: 'POST', headers: auth(jv), body: JSON.str
 const cpt = await (await req('/compteurs')).json();
 verif('compteurs publics, sans les ids', cpt.telechargements.california === 2 && !JSON.stringify(cpt).includes(MEMBRE));
 verif('sans session : refusé', (await req('/telechargement', { method: 'POST', body: '{"pack":"california"}' })).status === 401);
+
+console.log('== Serveur communauté');
+const jc0 = await connecter('C');
+verif('sans DISCORD_SERVEUR_COMMU_ID : pas membre', charge(jc0).membre === false);
+env.DISCORD_SERVEUR_COMMU_ID = '888';
+const jc = await connecter('C');
+verif('membre du serveur communauté : accès, jamais VIP', charge(jc).membre === true && charge(jc).vip === false);
+d = await packs(jc);
+verif('communauté : pack gratuit donné, payant à acheter', d.liens.california === 'https://drive/cal' && d.acces.miami === 'payant');
+verif('communauté : demande d\'achat acceptée', (await req('/achat', { method: 'POST', headers: auth(jc), body: JSON.stringify({ pack: 'miami' }) })).status === 201);
+roles[VIP] = ['555'];
+verif('VIP du serveur privé : reste VIP', charge(await connecter('V')).vip === true);
+verif('hors des deux serveurs : pas membre', charge(await connecter('D')).membre === false);
+delete env.DISCORD_SERVEUR_COMMU_ID;
 
 console.log(`RESULTAT : ${ok} OK, ${ko} FAIL`);
 process.exit(ko ? 1 : 0);

@@ -1411,7 +1411,7 @@ $Script:Xaml = @'
             <TextBlock Style="{StaticResource Aide}" Text="Lien d'invitation permanent (Discord : Inviter des gens &gt; Modifier le lien &gt; Expire après : Jamais)."/>
             <TextBlock Text="Lien de paiement (packs payants)" Style="{StaticResource Etiquette}" Margin="2,20,0,6"/>
             <TextBox x:Name="TxtPaiement" Style="{StaticResource Champ}"/>
-            <TextBlock Style="{StaticResource Aide}" Text="PayPal.me, Ko-fi, Tipeee... Ouvert par le bouton « Payer » de l'appli. Vide = l'appli dit de te contacter sur Discord."/>
+            <TextBlock Style="{StaticResource Aide}" Text="Invitation de ton Discord communauté (discord.gg/...) : le bouton du prix ouvre ce Discord et la demande arrive dans Achats. Ou un lien PayPal.me, Ko-fi... Vide = l'appli dit de te contacter sur Discord."/>
 
             <Border CornerRadius="12" Style="{StaticResource Verre}" Padding="16,12" Margin="0,22,0,0" Visibility="Collapsed">
               <Grid>

@@ -137,8 +137,21 @@ namespace Sept734
                 return;
             }
             string lien = Config.S("lien_paiement");
-            string comment = lien != "" ? $"Paie avec le bouton ci-dessous, en indiquant ton pseudo Discord ({s?.Nom}) dans le message du paiement." : "Contacte-moi sur le serveur Discord 7734 pour le paiement.";
-            if (!Alerte($"« {nom} »  ·  {prix}", $"Ce pack est payant ({prix}). Les membres VIP du serveur Discord 7734 l'ont gratuitement. {comment} Ensuite, clique sur « J'ai payé » : je débloque ton accès dès que je vois le paiement.", true, lien != "" ? "Payer" : "J'ai payé", "Plus tard"))
+            string promo = TextePromo(pack);
+            string debut = (promo != "" ? $"En promo : {promo}. " : "") + $"Ce pack est payant ({prix}). ";
+            // Lien d'invitation Discord : le paiement se règle sur mon serveur communauté
+            bool viaDiscord = Regex.IsMatch(lien, @"^https://(www\.)?(discord\.gg|discord\.com/invite|discordapp\.com/invite)/", RegexOptions.IgnoreCase);
+            if (viaDiscord)
+            {
+                if (!Alerte($"« {nom} »  ·  {prix}", debut + $"Le paiement se fait sur mon Discord : rejoins-le et ouvre un ticket (ou écris-moi) en donnant ton pseudo ({s?.Nom}) et le pack voulu. Dès que le paiement est reçu, je débloque le pack : il apparaît ici, prêt à installer.", true, "Ouvrir le Discord", "Plus tard"))
+                    return;
+                OuvrirLien(lien);
+                // Demande enregistrée : elle apparaît dans 7734 Studio > Achats pour retrouver le joueur facilement
+                await EnvoyerDemandeAchat(id, true);
+                return;
+            }
+            string comment = lien != "" ? $"Paie avec le bouton ci-dessous, en indiquant ton pseudo Discord ({s?.Nom}) dans le message du paiement." : "Contacte-moi sur Discord pour le paiement.";
+            if (!Alerte($"« {nom} »  ·  {prix}", debut + $"{comment} Ensuite, clique sur « J'ai payé » : je débloque ton accès dès que je vois le paiement.", true, lien != "" ? "Payer" : "J'ai payé", "Plus tard"))
                 return;
             if (lien != "")
             {

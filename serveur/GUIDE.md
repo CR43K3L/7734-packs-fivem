@@ -145,6 +145,21 @@ Comment ça marche :
 **Promo** : page Packs, sous le Prix, remplis **Prix promo** et **Fin de la promo** (ex. `24/12/2026 23:59`), puis **Publier**.
 L'appli affiche l'ancien prix barré et la date de fin. À la date de fin, le prix normal revient tout seul.
 
+## 11. Serveur Discord communauté et paiement sur Discord (v2.2.1)
+
+Mon serveur privé garde le rôle VIP pour mes potes. Un second serveur, la communauté, donne aussi accès à l'appli
+(packs gratuits, achat des packs payants), mais jamais le VIP.
+
+1. **Identifiant du serveur communauté** : mode développeur activé, clic droit sur l'icône du serveur > **Copier l'identifiant du serveur**.
+2. **Cloudflare** : Worker `7734-packs` > **Settings** > **Variables and Secrets** > **Add** : `DISCORD_SERVEUR_COMMU_ID`, type **Text**,
+   valeur = l'identifiant. Colle le nouveau `serveur/worker.js` (**Edit code**) puis **Deploy**.
+3. **Sans PayPal automatique** : supprime `PAYPAL_CLIENT_ID` et `PAYPAL_SECRET` (sinon l'appli ouvre PayPal).
+4. **7734 Studio** > Réglages : **Lien de paiement** = invitation permanente du serveur communauté (`https://discord.gg/...`).
+   Champ **Discord** = la même invitation si les nouveaux joueurs doivent rejoindre la communauté. **Publier**.
+
+Au quotidien : un joueur clique sur le prix d'un pack, l'appli ouvre le Discord communauté et enregistre sa demande
+(7734 Studio > **Achats**, avec son pseudo et son ID). Il te paie, tu cliques **Débloquer** : il est prévenu dans l'appli.
+
 ## Utilisation au quotidien
 
 **Mes packs :** comme avant dans 7734 Studio (lien Google Drive, image, etc.), puis **Publier**.

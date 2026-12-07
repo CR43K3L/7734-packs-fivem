@@ -17,6 +17,7 @@
 //   CLE_SESSION            longue chaîne aléatoire qui signe et chiffre les jetons (secret)
 //   CLE_ADMIN              mot de passe de 7734 Studio (secret)
 //   DISCORD_ROLE_VIP       identifiant du rôle VIP du serveur Discord (texte, facultatif) : ses membres ont tous les packs
+//   DISCORD_SERVEUR_COMMU_ID identifiant du serveur Discord communauté (texte, facultatif) : ses membres ont aussi accès (jamais VIP)
 //   PAYPAL_CLIENT_ID       identifiant de l'appli REST PayPal (texte, facultatif) : paiement PayPal avec déblocage immédiat
 //   PAYPAL_SECRET          secret de l'appli REST PayPal (secret)
 //   PAYPAL_MODE            "live" pour les vrais paiements ; absent = sandbox (tests sans vrai argent)
@@ -153,12 +154,20 @@ async function demanderJeton(env, parametres) {
 
 async function estMembre(env, accessToken) {
   // 200 = membre du serveur ; toute autre réponse (absent, banni, erreur) = pas d'accès.
-  // VIP = membre qui a le rôle DISCORD_ROLE_VIP (champ roles du membre renvoyé par Discord)
-  const r = await fetch(`${DISCORD_API}/users/@me/guilds/${env.DISCORD_SERVEUR_ID}/member`, { headers: { Authorization: 'Bearer ' + accessToken } });
-  if (!r.ok) return { membre: false, vip: false };
-  let roles = [];
-  try { const m = await r.json(); if (Array.isArray(m.roles)) roles = m.roles.map(String); } catch { }
-  return { membre: true, vip: !!env.DISCORD_ROLE_VIP && roles.includes(String(env.DISCORD_ROLE_VIP)) };
+  // VIP = membre du serveur privé qui a le rôle DISCORD_ROLE_VIP (champ roles du membre renvoyé par Discord).
+  // Serveur communauté (DISCORD_SERVEUR_COMMU_ID, facultatif) : ses membres ont accès comme les autres, jamais VIP.
+  const lire = id => fetch(`${DISCORD_API}/users/@me/guilds/${id}/member`, { headers: { Authorization: 'Bearer ' + accessToken } });
+  const r = await lire(env.DISCORD_SERVEUR_ID);
+  if (r.ok) {
+    let roles = [];
+    try { const m = await r.json(); if (Array.isArray(m.roles)) roles = m.roles.map(String); } catch { }
+    return { membre: true, vip: !!env.DISCORD_ROLE_VIP && roles.includes(String(env.DISCORD_ROLE_VIP)) };
+  }
+  if (env.DISCORD_SERVEUR_COMMU_ID && String(env.DISCORD_SERVEUR_COMMU_ID) !== String(env.DISCORD_SERVEUR_ID)) {
+    const c = await lire(env.DISCORD_SERVEUR_COMMU_ID);
+    if (c.ok) return { membre: true, vip: false };
+  }
+  return { membre: false, vip: false };
 }
 
 async function nouvelleSession(env, utilisateur, statut, refreshToken, exp) {
