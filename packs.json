@@ -111,7 +111,8 @@
                       "apres":  "",
                       "dossier_gta":  false,
                       "performance":  "leger",
-                      "id":  "pack-custom-zevox"
+                      "id":  "pack-custom-zevox",
+                      "custom":  true
                   },
                   {
                       "nom":  "PACK OPTI",
