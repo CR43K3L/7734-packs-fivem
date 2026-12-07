@@ -70,7 +70,7 @@
                       "avant":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-avant-1.png",
                       "apres":  "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/new-york-apres-1.png",
                       "id":  "new-york",
-                      "prix":  "9,99"
+                      "prix":  "9,99 €"
                   },
                   {
                       "nom":  "Miami [ BUG QuantV ]",
@@ -86,7 +86,7 @@
                                       "https://raw.githubusercontent.com/CR43K3L/7734-packs-fivem/main/images/miami-galerie-3.png"
                                   ],
                       "id":  "miami-bug-quantv",
-                      "prix":  "9,99"
+                      "prix":  "9,99 €"
                   },
                   {
                       "nom":  "PACK WINTER #1",
@@ -104,7 +104,7 @@
                                   ],
                       "id":  "pack-winter-1",
                       "une_a_sortie":  true,
-                      "prix":  "9,99"
+                      "prix":  "9,99 €"
                   },
                   {
                       "nom":  "PACK OPTI",
@@ -117,7 +117,7 @@
                       "dossier_gta":  false,
                       "sortie":  "2026-12-05T20:46:06+01:00",
                       "id":  "pack-opti",
-                      "prix":  "4,99"
+                      "prix":  "4,99 €"
                   },
                   {
                       "nom":  "PACK WINTER #2",
@@ -131,7 +131,7 @@
                       "sortie":  "2026-12-05T10:42:16+01:00",
                       "performance":  "lourd",
                       "id":  "pack-winter-2",
-                      "prix":  "9,99"
+                      "prix":  "9,99 €"
                   }
               ],
     "actus":  [
