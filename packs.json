@@ -132,6 +132,19 @@
                       "performance":  "lourd",
                       "id":  "pack-winter-2",
                       "prix":  "9,99 €"
+                  },
+                  {
+                      "nom":  "PACK CUSTOM ZEVOX",
+                      "version":  "1.1",
+                      "taille":  "605 Mo",
+                      "description":  "PACK OPTI DIAMOND LEGIT ",
+                      "image":  "",
+                      "avant":  "",
+                      "apres":  "",
+                      "dossier_gta":  false,
+                      "performance":  "leger",
+                      "id":  "pack-custom-zevox",
+                      "custom":  true
                   }
               ],
     "actus":  [
